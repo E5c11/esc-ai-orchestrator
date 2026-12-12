@@ -10,6 +10,7 @@ from esc_exec.environment import check_prerequisites
 from esc_exec.read_only import is_read_only
 from esc_exec.sandbox import SandboxError, run_sandbox
 from esc_exec.task_context import build_task_context, build_verification_plan
+from esc_exec.trust import trust_status
 from esc_exec.yaml_io import load_yaml
 
 
@@ -46,6 +47,14 @@ def doctor_check(repository: Path, task_path: Path, registry: Path) -> list[str]
             gate_env = run_sandbox(registry, task["repository"], repository, repository, work_type).env or None
         except SandboxError as exc:
             return [*blockers, str(exc)]
+        if not is_read_only(work_type):
+            state, lines, _ = trust_status(registry, task["repository"], repository)
+            if state != "trusted":
+                heading = "never approved to run commands" if state == "untrusted" else "commands changed since approval"
+                blockers.append(
+                    f"repository {task['repository']}: {heading} ({len(lines)} line(s)); "
+                    f"review and approve with: esc-exec trust {task['repository']}"
+                )
         if is_read_only(work_type):
             return blockers  # no verification gates run for read-only work, so no prerequisites to check
         plan = build_verification_plan(repository, task_path, root / "verification-plan.json")

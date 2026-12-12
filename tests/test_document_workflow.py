@@ -12,6 +12,7 @@ from esc_orchestrator.scheduler import Scheduler
 from tests.test_orchestrator import contracts
 from tests.test_read_only_workflows import _Case
 from tests.test_verification_tree import _finish
+from tests.trust_support import approve_all
 
 
 class _WriteFiles:
@@ -49,6 +50,7 @@ class DocumentTests(_Case):
         task_contracts["task"]["task"]["work_type"] = "document"
         task_contracts["workspace"]["workspace"]["kind"] = "worktree"
         try:
+            approve_all(self.registry)
             _, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
         finally:

@@ -25,6 +25,7 @@ from esc_exec.read_only import changed_paths, effective_policy, is_read_only, st
 from esc_exec.registry import resolve_route
 from esc_exec.sandbox import run_sandbox
 from esc_exec.task_context import build_task_context, build_verification_plan
+from esc_exec.trust import UntrustedRepositoryError, require_trust
 from esc_exec.verification_execution import execute_verification_plan
 from esc_exec.worktree import repository_state, verification_root, worktree_changed_paths
 from esc_exec.yaml_io import write_yaml
@@ -98,6 +99,15 @@ class EnvironmentPrerequisiteError(PreDispatchBlockerError):
     """
 
 
+class RepositoryTrustError(PreDispatchBlockerError):
+    """
+    Raised when the repository's command surface (its setup, inheritance and gate commands, and the scripts and
+    wrapper they depend on) is not exactly what the operator approved -- see esc_exec.trust and
+    plan/active/repository-trust.md. Nothing of the repository runs: no baseline, no agent, no gate. The blockers
+    carry the full surface (never approved) or the diff (changed) and the command that approves it.
+    """
+
+
 class IndexRefreshError(PreDispatchBlockerError):
     """
     Raised when stale repository indexes were regenerated but could not be committed. The run's worktree branches
@@ -168,6 +178,14 @@ class _AdapterRuntime:
             repository = resolve_route(
                 self.registry, "repositories", contracts["task"]["task"]["repository"]
             )
+            if not read_only:
+                # Before anything of the repository runs (baseline, setup, gates): only commands the operator
+                # approved, exactly as they are now (esc_exec.trust). Read-only runs execute no gates; their adapter
+                # still checks any worktree setup it would run.
+                try:
+                    require_trust(self.registry, contracts["task"]["task"]["repository"], repository)
+                except UntrustedRepositoryError as exc:
+                    raise RepositoryTrustError(str(exc).splitlines()) from exc
             # Coverage gate before any agent work happens -- see
             # plan/active/headless-backdoor-mode.md task 1. build_task_context runs
             # again inside the adapter itself for the real instruction bundle; a

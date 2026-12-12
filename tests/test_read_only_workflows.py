@@ -22,6 +22,7 @@ from esc_orchestrator.store import Store
 from tests import test_orchestrator
 from tests.test_escape_ai_cli import _app
 from tests.test_orchestrator import contracts
+from tests.trust_support import approve_all
 
 
 def git(repository: Path, *args: str) -> None:
@@ -82,6 +83,7 @@ class _Case(unittest.TestCase):
                 "read": "allow", "edit": "allow", "execute": "allow", "network": "allow", "external_paths": "deny",
             }
         try:
+            approve_all(self.registry)
             _, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
         finally:
@@ -172,6 +174,7 @@ class ReadOnlyEnforcementTests(_Case):
         task_contracts["task"]["scope"] = {"components": ["content"]}
         task_contracts["task"]["task"]["work_type"] = "plan"
         with self.assertRaises(ReadOnlyViolationError) as caught:
+            approve_all(self.registry)
             runtime.execute(task_contracts)
         self.assertIsInstance(caught.exception, RunBlockedError)
         self.assertEqual(2, len(caught.exception.blockers))

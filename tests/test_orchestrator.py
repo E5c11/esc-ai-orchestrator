@@ -23,6 +23,7 @@ from esc_orchestrator.api import server
 from esc_orchestrator.runtime import _AdapterRuntime
 from esc_orchestrator.scheduler import Scheduler
 from esc_orchestrator.store import Store
+from tests.trust_support import approve_all
 
 
 class FakeRuntime:
@@ -257,6 +258,7 @@ class OrchestratorTests(unittest.TestCase):
             repository_dir.mkdir()
             add_route(registry, "repositories", "repo", repository_dir)
             scheduler = Scheduler(store, FailingRuntime(), registry)
+            approve_all(registry)
             _, run_id = scheduler.submit(contracts())
             scheduler.queue.join()
             run = store.get_run(run_id)
@@ -275,6 +277,7 @@ class OrchestratorTests(unittest.TestCase):
             repository_dir.mkdir()
             add_route(registry, "repositories", "repo", repository_dir)
             scheduler = Scheduler(store, FakeRuntime(root / "runs"), registry)
+            approve_all(registry)
             task_id, run_id = scheduler.submit(contracts())
             scheduler.queue.join()
             self.assertEqual("succeeded", store.get_task(task_id)["status"])
@@ -294,6 +297,7 @@ class OrchestratorTests(unittest.TestCase):
             repository_dir.mkdir()
             add_route(registry, "repositories", "repo", repository_dir)
             scheduler = Scheduler(store, FakeRuntime(root / "runs", verification_status="passed"), registry)
+            approve_all(registry)
             task_id, run_id = scheduler.submit(contracts())
             scheduler.queue.join()
             self.assertEqual("succeeded", store.get_run(run_id)["status"])
@@ -316,6 +320,7 @@ class OrchestratorTests(unittest.TestCase):
             add_route(registry, "repositories", "repo", repository_dir)
             denials = [{"tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/x"}}]
             scheduler = Scheduler(store, FakeRuntime(root / "runs", permission_denials=denials), registry)
+            approve_all(registry)
             task_id, run_id = scheduler.submit(contracts())
             scheduler.queue.join()
             run = store.get_run(run_id)
@@ -340,6 +345,7 @@ class OrchestratorTests(unittest.TestCase):
             denials = [{"tool_name": "Read", "tool_input": {"file_path": ".env"}}]
             scheduler = Scheduler(store, FakeRuntime(root / "runs", permission_denials=denials), registry)
             with patch.object(Scheduler, "_advance") as advance:
+                approve_all(registry)
                 task_id, run_id = scheduler.submit(contracts())
                 scheduler.queue.join()
             self.assertEqual("waiting-approval", store.get_run(run_id)["status"])
@@ -357,6 +363,7 @@ class OrchestratorTests(unittest.TestCase):
             repository_dir.mkdir()
             add_route(registry, "repositories", "repo", repository_dir)
             scheduler = Scheduler(store, FakeRuntime(root / "runs", permission_denials=[]), registry)
+            approve_all(registry)
             task_id, run_id = scheduler.submit(contracts())
             scheduler.queue.join()
             self.assertEqual("succeeded", store.get_run(run_id)["status"])
@@ -395,6 +402,7 @@ class OrchestratorTests(unittest.TestCase):
             scheduler = Scheduler(store, FakeRuntime(root / "runs"), registry)
             task_a_contracts = contracts()
             task_a_contracts["task"]["task"]["initiative"] = {"id": "feature-x"}
+            approve_all(registry)
             scheduler.submit(task_a_contracts)
             scheduler.queue.join()
 
@@ -416,6 +424,7 @@ class OrchestratorTests(unittest.TestCase):
             repository_dir.mkdir()
             add_route(registry, "repositories", "repo", repository_dir)
             scheduler = Scheduler(store, FakeRuntime(root / "runs", worktree_kept=False), registry)
+            approve_all(registry)
             task_id, run_id = scheduler.submit(contracts())
             scheduler.queue.join()
 
@@ -432,6 +441,7 @@ class OrchestratorTests(unittest.TestCase):
             repository_dir.mkdir()
             add_route(registry, "repositories", "repo", repository_dir)
             scheduler = Scheduler(store, FakeRuntime(root / "runs", worktree_kept=True), registry)
+            approve_all(registry)
             task_id, run_id = scheduler.submit(contracts())
             scheduler.queue.join()
 
@@ -455,6 +465,7 @@ class OrchestratorTests(unittest.TestCase):
             scheduler = Scheduler(store, FakeRuntime(root / "runs", worktree_kept=False), registry)
             task_a_contracts = contracts()
             task_a_contracts["task"]["task"]["initiative"] = {"id": "feature-x"}
+            approve_all(registry)
             scheduler.submit(task_a_contracts)
             scheduler.queue.join()
 
@@ -481,6 +492,7 @@ class OrchestratorTests(unittest.TestCase):
             scheduler = Scheduler(store, FailingRuntime(), registry)
             task_b_contracts = contracts()
             task_b_contracts["task"]["task"]["id"] = "task-b"
+            approve_all(registry)
             scheduler.submit(task_b_contracts)
             scheduler.queue.join()
             scheduler.close()
@@ -490,6 +502,7 @@ class OrchestratorTests(unittest.TestCase):
             scheduler = Scheduler(store, FakeRuntime(root / "runs"), registry)
             task_a_contracts = contracts()
             task_a_contracts["task"]["task"]["initiative"] = {"id": "feature-x"}
+            approve_all(registry)
             scheduler.submit(task_a_contracts)
             scheduler.queue.join()
 
@@ -590,6 +603,7 @@ class OrchestratorTests(unittest.TestCase):
             for index in range(20):
                 task_contracts = contracts()
                 task_contracts["task"]["task"]["id"] = f"task-{index}"
+                approve_all(registry)
                 task_id, _ = scheduler.submit(task_contracts)
                 task_ids.append(task_id)
             scheduler.queue.join()
@@ -646,7 +660,9 @@ class OrchestratorTests(unittest.TestCase):
             task_b = contracts()
             task_b["task"]["task"]["id"] = "task-b"
             task_b["task"]["task"]["initiative"] = {"id": "feature-x"}
+            approve_all(registry)
             scheduler.submit(task_a)
+            approve_all(registry)
             scheduler.submit(task_b)
             scheduler.queue.join()
 
@@ -678,6 +694,7 @@ class OrchestratorTests(unittest.TestCase):
             repository_dir.mkdir()
             add_route(registry, "repositories", "repo", repository_dir)
             scheduler = Scheduler(store, FakeRuntime(root / "runs", verification_status="failed"), registry)
+            approve_all(registry)
             task_id, run_id = scheduler.submit(contracts())
             scheduler.queue.join()
             run = store.get_run(run_id)
@@ -739,6 +756,7 @@ class OrchestratorTests(unittest.TestCase):
             runtime.adapter = FakeAdapter()
             runtime.registry = registry
 
+            approve_all(registry)
             run_dir = runtime.execute({
                 "task": {
                     "schema_version": 1,
@@ -861,6 +879,7 @@ class OrchestratorTests(unittest.TestCase):
             scheduler = Scheduler(store, runtime, registry)
             task_contracts = contracts()
             task_contracts["task"]["scope"] = {"components": ["content"]}
+            approve_all(registry)
             task_id, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
 
@@ -899,6 +918,7 @@ class OrchestratorTests(unittest.TestCase):
             scheduler = Scheduler(store, runtime, registry)
             task_contracts = contracts()
             task_contracts["task"]["scope"] = {"components": ["content"]}
+            approve_all(registry)
             task_id, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
 
@@ -947,6 +967,7 @@ class OrchestratorTests(unittest.TestCase):
             scheduler = Scheduler(store, runtime, registry)
             task_contracts = contracts()
             task_contracts["task"]["scope"] = {"components": ["content"]}
+            approve_all(registry)
             task_id, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
 
@@ -998,6 +1019,7 @@ class OrchestratorTests(unittest.TestCase):
             task_contracts = contracts()
             task_contracts["task"]["scope"] = {"components": ["content"]}
             task_contracts["task"]["task"]["initiative"] = {"id": "feature-x"}
+            approve_all(registry)
             scheduler.submit(task_contracts)
             scheduler.queue.join()
 
@@ -1058,6 +1080,7 @@ class OrchestratorTests(unittest.TestCase):
             scheduler = Scheduler(store, runtime, registry)
             task_contracts = contracts()
             task_contracts["task"]["scope"] = {"components": ["content"]}
+            approve_all(registry)
             task_id, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
 
@@ -1121,6 +1144,7 @@ class OrchestratorTests(unittest.TestCase):
             task_contracts["task"]["scope"] = {"components": ["content"]}
             os.environ["ESC_AI_TEST_PRESENT_TOKEN_XYZ"] = "token"
             try:
+                approve_all(registry)
                 task_id, run_id = scheduler.submit(task_contracts)
                 scheduler.queue.join()
             finally:
@@ -1175,12 +1199,84 @@ class OrchestratorTests(unittest.TestCase):
             scheduler = Scheduler(store, runtime, registry)
             task_contracts = contracts()
             task_contracts["task"]["scope"] = {"components": ["content"]}
+            approve_all(registry)
             task_id, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
 
             self.assertEqual("failed", store.get_run(run_id)["status"])
             checkpoint = store.output_yaml(run_id, "checkpoint.yaml")
             self.assertIn("category=connectivity", checkpoint["progress"]["blockers"][0])
+            scheduler.close()
+
+    def _trust_case(self, root, marker):
+        """A repository whose one gate writes `marker` when it runs."""
+        store = Store(root / "db.sqlite")
+        registry = root / "registry.yaml"
+        repository_dir = root / "repo-checkout"
+        self._repository_with_component(repository_dir, "content")
+        profile_path = component_manifest_path(repository_dir, "content").parent / "esc-verification-profile.yaml"
+        write_yaml(profile_path, {
+            "schema_version": 1,
+            "profile": {"id": "content-verification", "component": "content"},
+            "gates": {"focused": [], "component": [], "impact": [], "final": [
+                {"id": "probe", "command": ["sh", "-c", f"echo ran > {marker}"]},
+            ]},
+        })
+        manifest = load_yaml(component_manifest_path(repository_dir, "content"))
+        manifest["paths"]["verification_profile"] = "esc-verification-profile.yaml"
+        write_yaml(component_manifest_path(repository_dir, "content"), manifest)
+        generate_indexes(repository_dir)
+        generate_dependency_graph(repository_dir)
+        add_route(registry, "repositories", "repo", repository_dir)
+        set_access_level(registry, "repo", "trusted")  # this test is about trust, not the sandbox
+
+        class RecordingAdapter:
+            called = False
+
+            def execute(self, task_path, workspace_path, adapter_path, policy_path):
+                RecordingAdapter.called = True
+                run_dir = repository_dir / ".esc-ai" / "runs" / "run-trust"
+                run_dir.mkdir(parents=True, exist_ok=True)
+                return run_dir
+
+        runtime = _AdapterRuntime()
+        runtime.adapter, runtime.registry = RecordingAdapter(), registry
+        return store, registry, profile_path, Scheduler(store, runtime, registry), RecordingAdapter
+
+    def test_an_unapproved_repository_runs_nothing(self):
+        """plan/active/repository-trust.md: no baseline, no agent and no gate before the operator approves."""
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            marker = root / "gate-ran"
+            store, registry, _, scheduler, adapter = self._trust_case(root, marker)
+            task_contracts = contracts()
+            task_contracts["task"]["scope"] = {"components": ["content"]}
+            _, run_id = scheduler.submit(task_contracts)
+            scheduler.queue.join()
+            self.assertEqual("failed", store.get_run(run_id)["status"])
+            blockers = store.output_yaml(run_id, "checkpoint.yaml")["progress"]["blockers"]
+            self.assertTrue(any("esc-exec trust repo" in blocker for blocker in blockers), blockers)
+            self.assertFalse(adapter.called)
+            self.assertFalse(marker.exists())
+            scheduler.close()
+
+    def test_a_gate_changed_after_approval_is_blocked_with_the_change_shown(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            marker = root / "gate-ran"
+            store, registry, profile_path, scheduler, adapter = self._trust_case(root, marker)
+            approve_all(registry)
+            profile = load_yaml(profile_path)
+            profile["gates"]["final"][0]["command"] = ["sh", "-c", f"echo swapped > {marker}"]
+            write_yaml(profile_path, profile)
+            task_contracts = contracts()
+            task_contracts["task"]["scope"] = {"components": ["content"]}
+            _, run_id = scheduler.submit(task_contracts)
+            scheduler.queue.join()
+            blockers = store.output_yaml(run_id, "checkpoint.yaml")["progress"]["blockers"]
+            self.assertTrue(any("echo swapped" in blocker and blocker.lstrip().startswith("~") for blocker in blockers), blockers)
+            self.assertFalse(adapter.called)
+            self.assertFalse(marker.exists())
             scheduler.close()
 
     @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed")
@@ -1230,6 +1326,7 @@ class OrchestratorTests(unittest.TestCase):
             task_contracts["task"]["scope"] = {"components": ["content"]}
             os.environ["ESC_AI_TEST_PLANTED_SECRET"] = "ghp_planted"
             try:
+                approve_all(registry)
                 task_id, run_id = scheduler.submit(task_contracts)
                 scheduler.queue.join()
             finally:

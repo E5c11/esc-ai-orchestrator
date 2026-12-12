@@ -14,6 +14,7 @@ from esc_orchestrator.scheduler import Scheduler
 from tests.test_orchestrator import contracts
 from tests.test_read_only_workflows import _Case
 from tests.test_verification_tree import _WorktreeAdapter
+from tests.trust_support import approve_all
 
 
 class _CountingAdapter(_WorktreeAdapter):
@@ -44,6 +45,7 @@ class RefactorTests(_Case):
         task_contracts["task"]["task"]["work_type"] = work_type
         task_contracts["workspace"]["workspace"]["kind"] = "worktree"
         try:
+            approve_all(self.registry)
             _, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
         finally:
@@ -122,6 +124,7 @@ class RefactorTests(_Case):
         task_path, _ = generate_single_repository_workflow(
             self.repo, "repo", "refactor-x", "Tidy the export.", "refactor", ["content"], "", ["behaviour unchanged"],
         )
+        approve_all(self.registry)
         blockers = doctor_check(self.repo, task_path, self.registry)
         self.assertTrue(any("nothing could show a refactor preserved behaviour" in blocker for blocker in blockers), blockers)
         feature_path, _ = generate_single_repository_workflow(

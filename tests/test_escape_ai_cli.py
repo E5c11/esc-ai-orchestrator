@@ -24,6 +24,7 @@ from esc_orchestrator.entrypoints.cli.interactive import onboarding as onboardin
 from esc_orchestrator.entrypoints.cli.interactive import planning as planning_flow
 from esc_orchestrator.scheduler import Scheduler
 from esc_orchestrator.store import Store
+from tests.trust_support import approve_all
 
 
 def _app(store, registry):
@@ -2620,6 +2621,7 @@ class ExecutionAndResumptionTests(unittest.TestCase):
             }), encoding="utf-8")
             run(["plan", "answer", "feature-export", str(plan_answers_file)])
             run(["plan", "apply", "feature-export"])
+            approve_all(registry)
 
             code, out = run(["task", "doctor", "repo", "feature-export"])
             self.assertEqual(0, code)
@@ -3556,6 +3558,7 @@ class ResumeInteractiveDoctorAndObserveTests(unittest.TestCase):
             db, registry = root / "db.sqlite", root / "registry.yaml"
             repository_dir = root / "repo-checkout"
             _onboard_and_plan_single_repository(db, registry, repository_dir)
+            approve_all(registry)
             store = Store(db)
             cli.set_provider(registry, "claude", "api-key")
 

@@ -12,6 +12,7 @@ from esc_orchestrator.runtime import _AdapterRuntime
 from esc_orchestrator.scheduler import Scheduler
 from tests.test_orchestrator import contracts
 from tests.test_read_only_workflows import _Case
+from tests.trust_support import approve_all
 
 
 class _WorktreeAdapter:
@@ -65,6 +66,7 @@ class VerificationTreeTests(_Case):
         task_contracts["task"]["task"]["work_type"] = "feature"
         task_contracts["workspace"]["workspace"]["kind"] = kind
         try:
+            approve_all(self.registry)
             _, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
         finally:
