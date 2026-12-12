@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import tests.sandbox_isolation  # noqa: F401 -- keeps sandbox homes out of the real home
 from esc_exec.registry import add_route
 from esc_exec.yaml_io import load_yaml
 from esc_orchestrator import escape_ai_cli as cli

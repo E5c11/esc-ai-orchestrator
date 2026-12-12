@@ -1,21 +1,24 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
 import time
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 from urllib.request import Request, urlopen
 
+import tests.sandbox_isolation  # noqa: F401 -- keeps sandbox homes out of the real home
 from esc_exec.dependencies import generate_dependency_graph
 from esc_exec.indexing import generate_indexes
 from esc_exec.manifests import component_manifest_path, component_manifest_relative_path, repository_manifest_path
-from esc_exec.registry import add_route
+from esc_exec.registry import add_route, set_access_level
 from esc_exec.task_context import generate_gradle_verification_profile
 from esc_exec.yaml_io import load_yaml, write_yaml
+from esc_exec.yaml_io import load_yaml as _load_registry
 from esc_orchestrator.api import server
 from esc_orchestrator.runtime import _AdapterRuntime
 from esc_orchestrator.scheduler import Scheduler
@@ -1094,6 +1097,10 @@ class OrchestratorTests(unittest.TestCase):
             generate_indexes(repository_dir)
             generate_dependency_graph(repository_dir)
             add_route(registry, "repositories", "repo", repository_dir)
+            # A sandboxed run's gates get a cleared environment: the operator passes the variable in by name.
+            registry_document = _load_registry(registry)
+            registry_document["sandbox"] = {"repositories": {"repo": {"env_passthrough": ["ESC_AI_TEST_PRESENT_TOKEN_XYZ"]}}}
+            write_yaml(registry, registry_document)
 
             class RecordingAdapter:
                 def __init__(self):
@@ -1152,6 +1159,9 @@ class OrchestratorTests(unittest.TestCase):
             generate_indexes(repository_dir)
             generate_dependency_graph(repository_dir)
             add_route(registry, "repositories", "repo", repository_dir)
+            # The gate runs this test's own interpreter (inside the orchestrator's virtualenv), which a sandbox for
+            # another repository cannot see; this test is about failure categories, not the sandbox.
+            set_access_level(registry, "repo", "trusted")
 
             class RecordingAdapter:
                 def execute(self, task_path, workspace_path, adapter_path, policy_path):
@@ -1171,6 +1181,62 @@ class OrchestratorTests(unittest.TestCase):
             self.assertEqual("failed", store.get_run(run_id)["status"])
             checkpoint = store.output_yaml(run_id, "checkpoint.yaml")
             self.assertIn("category=connectivity", checkpoint["progress"]["blockers"][0])
+            scheduler.close()
+
+    @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed")
+    def test_gates_run_in_the_sandbox_without_the_operators_credentials(self):
+        """plan/active/sandboxed-access-levels.md: a gate runs the repository's own scripts, which the agent may
+        have edited, so it must not see the operator's credentials or be able to plant a git hook."""
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            store = Store(root / "db.sqlite")
+            registry = root / "registry.yaml"
+            repository_dir = root / "repo-checkout"
+            self._repository_with_component(repository_dir, "content")
+            (repository_dir / ".git" / "hooks").mkdir(parents=True, exist_ok=True)
+            probe = (
+                'test -z "${ESC_AI_TEST_PLANTED_SECRET:-}" || exit 3; '
+                'echo x > .git/hooks/pre-commit 2>/dev/null && exit 4; exit 0'
+            )
+            write_yaml(component_manifest_path(repository_dir, "content").parent / "esc-verification-profile.yaml", {
+                "schema_version": 1,
+                "profile": {"id": "content-verification", "component": "content"},
+                "gates": {
+                    "focused": [], "component": [], "impact": [],
+                    "final": [{"id": "probe", "command": ["sh", "-c", probe]}],
+                },
+            })
+            manifest = load_yaml(component_manifest_path(repository_dir, "content"))
+            manifest["paths"]["verification_profile"] = "esc-verification-profile.yaml"
+            write_yaml(component_manifest_path(repository_dir, "content"), manifest)
+            generate_indexes(repository_dir)
+            generate_dependency_graph(repository_dir)
+            add_route(registry, "repositories", "repo", repository_dir)
+            registry_document = _load_registry(registry)
+            registry_document["sandbox"] = {"root": str(root / "sandboxes")}
+            write_yaml(registry, registry_document)
+
+            class RecordingAdapter:
+                def execute(self, task_path, workspace_path, adapter_path, policy_path):
+                    run_dir = repository_dir / ".esc-ai" / "runs" / "run-sandboxed"
+                    run_dir.mkdir(parents=True)
+                    return run_dir
+
+            runtime = _AdapterRuntime()
+            runtime.adapter = RecordingAdapter()
+            runtime.registry = registry
+            scheduler = Scheduler(store, runtime, registry)
+            task_contracts = contracts()
+            task_contracts["task"]["scope"] = {"components": ["content"]}
+            os.environ["ESC_AI_TEST_PLANTED_SECRET"] = "ghp_planted"
+            try:
+                task_id, run_id = scheduler.submit(task_contracts)
+                scheduler.queue.join()
+            finally:
+                del os.environ["ESC_AI_TEST_PLANTED_SECRET"]
+
+            self.assertEqual("succeeded", store.get_run(run_id)["status"], store.output_yaml(run_id, "checkpoint.yaml"))
+            self.assertFalse((repository_dir / ".git" / "hooks" / "pre-commit").exists())
             scheduler.close()
 
     def test_http_submission_and_observation(self):

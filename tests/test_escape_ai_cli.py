@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import tests.sandbox_isolation  # noqa: F401 -- keeps sandbox homes out of the real home
 from esc_exec.indexing import generate_indexes
 from esc_exec.manifests import component_manifest_path, generate_gradle_manifests, repository_manifest_path
 from esc_exec.registry import add_route, set_provider

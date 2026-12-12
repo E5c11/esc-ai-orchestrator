@@ -3,6 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
+import tests.sandbox_isolation  # noqa: F401 -- keeps sandbox homes out of the real home
 from esc_exec.manifests import component_manifest_path
 from esc_exec.planning import generate_single_repository_workflow
 from esc_exec.yaml_io import write_yaml

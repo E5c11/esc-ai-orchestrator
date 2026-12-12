@@ -3,6 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
+import tests.sandbox_isolation  # noqa: F401 -- keeps sandbox homes out of the real home
 from esc_exec.worktree import ensure_worktree, finalize_worktree, worktree_branch
 from esc_orchestrator import escape_ai_cli as cli
 from esc_orchestrator.entrypoints.cli.render import render_execution_result

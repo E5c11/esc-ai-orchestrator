@@ -23,6 +23,7 @@ from esc_exec.json_io import write_json
 from esc_exec.opencode_adapter import OpenCodeAdapter, OpenCodeClient
 from esc_exec.read_only import changed_paths, effective_policy, is_read_only, state_violations
 from esc_exec.registry import resolve_route
+from esc_exec.sandbox import run_sandbox
 from esc_exec.task_context import build_task_context, build_verification_plan
 from esc_exec.verification_execution import execute_verification_plan
 from esc_exec.worktree import repository_state, verification_root, worktree_changed_paths
@@ -191,10 +192,16 @@ class _AdapterRuntime:
                 # files) against the real local environment before spending a real,
                 # subscription-metered agent dispatch on a task whose build can't even
                 # resolve its dependencies or reach the services it needs.
-                prerequisite_blockers = check_prerequisites(plan, repository)
+                # Judged against the environment the gates will really get: a sandboxed run's is cleared.
+                gate_env = run_sandbox(
+                    self.registry, contracts["task"]["task"]["repository"], repository, repository, work_type,
+                ).env or None
+                prerequisite_blockers = check_prerequisites(plan, repository, env=gate_env)
                 if prerequisite_blockers:
                     raise EnvironmentPrerequisiteError(prerequisite_blockers)
-            baseline = self._capture_baseline(repository, plan, contracts, root) if work_type == "refactor" else None
+            baseline = (
+                self._capture_baseline(repository, plan, contracts, root, self.registry) if work_type == "refactor" else None
+            )
             before = repository_state(repository) if (read_only or work_type == "document") else None
             run_dir = self.adapter.execute(
                 paths["task"], paths["workspace"], paths["adapter"], paths["policy"]
@@ -220,7 +227,12 @@ class _AdapterRuntime:
             # code as it was BEFORE the agent started. The plan itself is built from the live checkout above, so
             # an agent cannot rewrite its own gates by editing the verification profile in its worktree.
             verify_root = verification_root(repository, contracts["task"]["task"]["id"], run_dir)
-            execute_verification_plan(plan, verify_root, run_dir, relative_to=repository)
+            # The gates run the repository's own scripts, which the agent may just have edited: they get the same
+            # sandbox as the agent (esc_exec.sandbox), never the operator's credentials.
+            gate_sandbox = run_sandbox(
+                self.registry, contracts["task"]["task"]["repository"], repository, verify_root, work_type,
+            )
+            execute_verification_plan(plan, verify_root, run_dir, relative_to=repository, sandbox=gate_sandbox)
             if baseline is not None:
                 # Kept with the run as the record of what "behaviour unchanged" meant for this refactor.
                 write_json(run_dir / "baseline-verification-result.json", baseline)
@@ -255,7 +267,9 @@ class _AdapterRuntime:
             raise DocumentGroundingError(blockers)
 
     @staticmethod
-    def _capture_baseline(repository: Path, plan: dict[str, Any], contracts: dict[str, Any], root: Path) -> dict[str, Any]:
+    def _capture_baseline(
+        repository: Path, plan: dict[str, Any], contracts: dict[str, Any], root: Path, registry: Path,
+    ) -> dict[str, Any]:
         """The `baseline_capture` stage: run the task's checks against the untouched code before dispatch and refuse
         the refactor unless that baseline is meaningful (esc_exec.baseline). Raises BaselineError."""
         blockers = plan_blockers(plan)
@@ -271,7 +285,10 @@ class _AdapterRuntime:
             ])
         baseline_dir = repository / ".esc-ai" / "runs" / f"baseline-{contracts['task']['task']['id']}-{uuid.uuid4().hex[:8]}"
         baseline_dir.mkdir(parents=True)
-        baseline = execute_verification_plan(plan, repository, baseline_dir, relative_to=repository)
+        sandbox = run_sandbox(
+            registry, contracts["task"]["task"]["repository"], repository, repository, contracts["task"]["task"].get("work_type"),
+        )
+        baseline = execute_verification_plan(plan, repository, baseline_dir, relative_to=repository, sandbox=sandbox)
         blockers = baseline_blockers(baseline)
         if blockers:
             raise BaselineError(blockers)
