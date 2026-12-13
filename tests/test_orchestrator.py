@@ -306,10 +306,12 @@ class OrchestratorTests(unittest.TestCase):
 
     def test_permission_denial_marks_run_waiting_approval_not_succeeded(self):
         """
-        Layer 6: an adapter that reports done, with verification either absent
-        or passed, but at least one permission-denied tool call, must not be
+        Layer 6: an adapter that reports done with no verification to check
+        its work, but at least one permission-denied tool call, must not be
         recorded as a plain "succeeded" -- see
-        plan/future/pre-flight-consent-and-bounded-autonomy.md.
+        plan/future/pre-flight-consent-and-bounded-autonomy.md. (With gates
+        that all passed it is: see
+        test_a_refused_command_does_not_block_a_run_whose_gates_all_passed.)
         """
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -368,6 +370,57 @@ class OrchestratorTests(unittest.TestCase):
             scheduler.queue.join()
             self.assertEqual("succeeded", store.get_run(run_id)["status"])
             scheduler.close()
+
+    def test_a_refused_command_does_not_block_a_run_whose_gates_all_passed(self):
+        """The agent was refused something (here a harmless rm -rf in its sandbox's /tmp), but the work it left
+        passed every gate: the run succeeds and advances, and the refusal is kept for whoever promotes it."""
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            store = Store(root / "db.sqlite")
+            registry = root / "registry.yaml"
+            repository_dir = root / "repo-checkout"
+            repository_dir.mkdir()
+            add_route(registry, "repositories", "repo", repository_dir)
+            denials = [{"tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/escclean && npm test"}}]
+            runtime = FakeRuntime(root / "runs", verification_status="passed", permission_denials=denials)
+            scheduler = Scheduler(store, runtime, registry)
+            with patch.object(Scheduler, "_advance") as advance:
+                approve_all(registry)
+                task_id, run_id = scheduler.submit(contracts())
+                scheduler.queue.join()
+            run = store.get_run(run_id)
+            self.assertEqual("succeeded", run["status"])
+            self.assertIsNone(run["error"])
+            self.assertFalse((Path(run["output_path"]) / "checkpoint.yaml").exists())
+            advance.assert_called_once_with(task_id)
+            self.assertEqual(denials, store.output_document(run_id, "permission-denials.json")["denials"])
+            scheduler.close()
+
+    def test_a_refused_command_still_fails_nothing_that_failed_its_gates(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            store = Store(root / "db.sqlite")
+            registry = root / "registry.yaml"
+            repository_dir = root / "repo-checkout"
+            repository_dir.mkdir()
+            add_route(registry, "repositories", "repo", repository_dir)
+            denials = [{"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}}]
+            runtime = FakeRuntime(root / "runs", verification_status="failed", permission_denials=denials)
+            scheduler = Scheduler(store, runtime, registry)
+            approve_all(registry)
+            _, run_id = scheduler.submit(contracts())
+            scheduler.queue.join()
+            self.assertEqual("failed", store.get_run(run_id)["status"])
+            scheduler.close()
+
+    def test_refused_commands_are_listed_on_a_successful_result(self):
+        from esc_orchestrator.entrypoints.cli.render import render_refused
+        refused = [{"tool_name": "Bash", "tool_input": {"command": "rm -rf out && npm run build\nmore"}}]
+        lines = render_refused({"status": "succeeded", "refused": refused})
+        self.assertIn("not blocking", lines[0])
+        self.assertEqual("  - Bash: rm -rf out && npm run build", lines[1])
+        self.assertEqual([], render_refused({"status": "failed", "refused": refused}))
+        self.assertEqual([], render_refused({"status": "succeeded", "refused": []}))
 
     def _write_task_yaml(
         self, repository_dir: Path, task_id: str, initiative: dict, components: list[str] | None = None,
