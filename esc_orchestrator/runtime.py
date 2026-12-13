@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import logging
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 from esc_exec.baseline import baseline_blockers, plan_blockers
+from esc_exec.bridge import load_machine
+from esc_exec.bridge_relay import RelayError, ask_phone_to_trust
 from esc_exec.claude_client import ClaudeCodeClient
 from esc_exec.claude_code_adapter import ClaudeCodeAdapter
 from esc_exec.codex_adapter import CodexAdapter, CodexClient
@@ -116,6 +120,49 @@ class IndexRefreshError(PreDispatchBlockerError):
     """
 
 
+logger = logging.getLogger(__name__)
+
+# One phone question at a time: runs waiting on the same repository share one answer instead of each sending its
+# own request, and the paired phones' sign counts (bridge/machine.json) are never saved by two answers at once.
+_PHONE_LOCK = threading.Lock()
+
+
+def require_trust_or_ask_phone(registry: Path, repository_id: str, repository: Path) -> None:
+    """
+    `require_trust`, except that when a phone is paired (`esc-exec bridge pair`) an unapproved surface is sent to it
+    and the run waits for the operator's passkey-signed answer (esc_exec.bridge_relay) instead of failing. Only a
+    verified approval of exactly the current surface lets the run continue; a denial, an expired or unverifiable
+    answer, or an unreachable relay blocks it as before, with what the phone said. Other runs keep their workers.
+    """
+    try:
+        require_trust(registry, repository_id, repository)
+        return
+    except UntrustedRepositoryError as exc:
+        lines = str(exc).splitlines()
+        state = load_machine(registry)
+        if state is None or not state.paired:
+            raise RepositoryTrustError(lines) from exc
+    with _PHONE_LOCK:
+        try:
+            require_trust(registry, repository_id, repository)
+            return  # approved while this run waited for the lock
+        except UntrustedRepositoryError as exc:
+            lines = str(exc).splitlines()
+        logger.warning("repository %s: commands not approved; asked your phone and waiting for its answer",
+                       repository_id)
+        try:
+            outcome = ask_phone_to_trust(registry, repository_id, repository, report=logger.info)
+        except (RelayError, UntrustedRepositoryError) as exc:
+            raise RepositoryTrustError([*lines, f"asking your phone failed: {exc}"]) from exc
+        if outcome.decision != "approve":
+            raise RepositoryTrustError([*lines, f"your phone: {outcome.detail}"])
+        logger.warning("repository %s: %s", repository_id, outcome.detail)
+    try:
+        require_trust(registry, repository_id, repository)
+    except UntrustedRepositoryError as exc:
+        raise RepositoryTrustError(str(exc).splitlines()) from exc
+
+
 def refresh_and_commit_stale_indexes(repository: Path, task_id: str) -> list[Path]:
     """
     Regenerate indexes and the dependency graph when they are only stale or missing (see
@@ -180,12 +227,9 @@ class _AdapterRuntime:
             )
             if not read_only:
                 # Before anything of the repository runs (baseline, setup, gates): only commands the operator
-                # approved, exactly as they are now (esc_exec.trust). Read-only runs execute no gates; their adapter
-                # still checks any worktree setup it would run.
-                try:
-                    require_trust(self.registry, contracts["task"]["task"]["repository"], repository)
-                except UntrustedRepositoryError as exc:
-                    raise RepositoryTrustError(str(exc).splitlines()) from exc
+                # approved, exactly as they are now (esc_exec.trust), or approved on the paired phone while the run
+                # waits. Read-only runs execute no gates; their adapter still checks any worktree setup it would run.
+                require_trust_or_ask_phone(self.registry, contracts["task"]["task"]["repository"], repository)
             # Coverage gate before any agent work happens -- see
             # plan/active/headless-backdoor-mode.md task 1. build_task_context runs
             # again inside the adapter itself for the real instruction bundle; a

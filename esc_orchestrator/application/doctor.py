@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from esc_exec.baseline import plan_blockers
+from esc_exec.bridge import load_machine
 from esc_exec.environment import check_prerequisites
 from esc_exec.read_only import is_read_only
 from esc_exec.sandbox import SandboxError, run_sandbox
@@ -51,9 +52,14 @@ def doctor_check(repository: Path, task_path: Path, registry: Path) -> list[str]
             state, lines, _ = trust_status(registry, task["repository"], repository)
             if state != "trusted":
                 heading = "never approved to run commands" if state == "untrusted" else "commands changed since approval"
+                machine = load_machine(registry)
+                phone = (
+                    "; or start the run and approve on your paired phone"
+                    if machine is not None and machine.paired else ""
+                )
                 blockers.append(
                     f"repository {task['repository']}: {heading} ({len(lines)} line(s)); "
-                    f"review and approve with: esc-exec trust {task['repository']}"
+                    f"review and approve with: esc-exec trust {task['repository']}{phone}"
                 )
         if is_read_only(work_type):
             return blockers  # no verification gates run for read-only work, so no prerequisites to check

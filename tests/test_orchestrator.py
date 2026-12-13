@@ -1332,6 +1332,80 @@ class OrchestratorTests(unittest.TestCase):
             self.assertFalse(marker.exists())
             scheduler.close()
 
+    def _phone_case(self, root, answer, *, delay=0.0):
+        """`_trust_case` with a paired phone that answers `answer` ("approve" approves exactly as the real
+        ask_phone_to_trust does, through esc_exec.trust) after `delay` seconds. Returns the calls it received."""
+        from esc_exec.bridge_relay import PhoneDecision
+        from esc_exec.trust import approve, command_surface
+
+        calls = []
+
+        def ask(registry, repository_id, repository, **_):
+            calls.append(repository_id)
+            time.sleep(delay)
+            if answer == "approve":
+                approve(registry, repository_id, repository, command_surface(repository))
+                return PhoneDecision("approve", "approved on test phone")
+            return PhoneDecision(answer, f"{answer} on test phone")
+
+        class Paired:
+            paired = True
+
+        patches = [patch("esc_orchestrator.runtime.load_machine", return_value=Paired()),
+                   patch("esc_orchestrator.runtime.ask_phone_to_trust", side_effect=ask)]
+        for started in patches:
+            started.start()
+            self.addCleanup(started.stop)
+        return calls
+
+    def _submit_content_task(self, scheduler, task_id="task-1"):
+        task_contracts = contracts()
+        task_contracts["task"]["task"]["id"] = task_id
+        task_contracts["task"]["scope"] = {"components": ["content"]}
+        return scheduler.submit(task_contracts)[1]
+
+    def test_a_paired_phone_approval_lets_the_waiting_run_continue(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            store, registry, _, scheduler, adapter = self._trust_case(root, root / "gate-ran")
+            calls = self._phone_case(root, "approve")
+            run_id = self._submit_content_task(scheduler)
+            scheduler.queue.join()
+            self.assertEqual(["repo"], calls)
+            self.assertTrue(adapter.called)
+            self.assertNotIn("not approved", store.get_run(run_id).get("error") or "")
+            scheduler.close()
+
+    def test_a_phone_denial_blocks_the_run_and_says_so(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            marker = root / "gate-ran"
+            store, registry, _, scheduler, adapter = self._trust_case(root, marker)
+            self._phone_case(root, "deny")
+            run_id = self._submit_content_task(scheduler)
+            scheduler.queue.join()
+            self.assertEqual("failed", store.get_run(run_id)["status"])
+            blockers = store.output_yaml(run_id, "checkpoint.yaml")["progress"]["blockers"]
+            self.assertIn("your phone: deny on test phone", blockers)
+            self.assertTrue(any("esc-exec trust repo" in blocker for blocker in blockers), blockers)
+            self.assertFalse(adapter.called)
+            self.assertFalse(marker.exists())
+            scheduler.close()
+
+    def test_runs_waiting_on_one_repository_share_one_phone_question(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            store, registry, _, scheduler, adapter = self._trust_case(root, root / "gate-ran")
+            calls = self._phone_case(root, "approve", delay=0.3)
+            first = self._submit_content_task(scheduler, "task-1")
+            second = self._submit_content_task(scheduler, "task-2")
+            scheduler.queue.join()
+            self.assertEqual(["repo"], calls)
+            for run_id in (first, second):
+                run = store.get_run(run_id)
+                self.assertNotIn("not approved", run.get("error") or "", run)
+            scheduler.close()
+
     @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed")
     def test_gates_run_in_the_sandbox_without_the_operators_credentials(self):
         """plan/active/sandboxed-access-levels.md: a gate runs the repository's own scripts, which the agent may
