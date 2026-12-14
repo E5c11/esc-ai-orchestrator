@@ -371,6 +371,75 @@ class PlanningDispatchTests(unittest.TestCase):
             self.assertEqual(0, code)
             self.assertIn("has_result: True", out)
 
+    def test_answers_given_as_the_questions_ask_for_them_apply(self):
+        """An answers file in the shape the draft's questions ask for (comma-separated text) used to be stored
+        as given and crash `apply` with AttributeError; it is now read the way the interactive flow reads it."""
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            db = root / "db.sqlite"
+            registry = root / "registry.yaml"
+            repository_dir = root / "repo-checkout"
+            _make_gradle_repository(repository_dir)
+
+            def run(argv):
+                buffer = io.StringIO()
+                with redirect_stdout(buffer), redirect_stderr(io.StringIO()):
+                    code = cli.main(["--db", str(db), "--registry", str(registry), *argv])
+                return code, buffer.getvalue()
+
+            self._onboard(run, "repo", repository_dir, "Owns content.")
+            request_file = root / "request.json"
+            request_file.write_text(json.dumps({
+                "work_type": "feature", "objective": "Add CSV export of content.", "repositories": ["repo"],
+            }), encoding="utf-8")
+            self.assertEqual(0, run(["initiative", "draft", "feature-export", str(request_file)])[0])
+
+            answers_file = root / "plan-answers.json"
+            answers_file.write_text(json.dumps({
+                "components": "content",
+                "scope_boundary": "No admin UI.",
+                "completion_conditions": "Export button works, CSV opens in a spreadsheet",
+                "rollout_needs": None,
+            }), encoding="utf-8")
+            code, out = run(["initiative", "answer", "feature-export", str(answers_file)])
+            self.assertEqual(0, code, out)
+            code, out = run(["initiative", "apply", "feature-export"])
+            self.assertEqual(0, code, out)
+            task = load_yaml(repository_dir / ".esc-ai" / "workflows" / "active" / "feature-export" / "task.yaml")
+            self.assertEqual(["content"], task["scope"]["components"])
+            self.assertEqual(["Export button works", "CSV opens in a spreadsheet"], task["completion_conditions"])
+
+    def test_an_unreadable_answer_is_refused_when_answered_naming_the_field(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            db = root / "db.sqlite"
+            registry = root / "registry.yaml"
+            repository_dir = root / "repo-checkout"
+            _make_gradle_repository(repository_dir)
+
+            def run(argv):
+                buffer = io.StringIO()
+                with redirect_stdout(buffer), redirect_stderr(io.StringIO()):
+                    code = cli.main(["--db", str(db), "--registry", str(registry), *argv])
+                return code, buffer.getvalue()
+
+            self._onboard(run, "repo", repository_dir, "Owns content.")
+            request_file = root / "request.json"
+            request_file.write_text(json.dumps({
+                "work_type": "feature", "objective": "Add CSV export of content.", "repositories": ["repo"],
+            }), encoding="utf-8")
+            self.assertEqual(0, run(["initiative", "draft", "feature-export", str(request_file)])[0])
+
+            answers_file = root / "plan-answers.json"
+            answers_file.write_text(json.dumps({"completion_conditions": {"done": True}}), encoding="utf-8")
+            code, out = run(["initiative", "answer", "feature-export", str(answers_file)])
+            self.assertNotEqual(0, code)
+            self.assertIn("INVALID", out)
+            self.assertIn("`completion_conditions` must be comma-separated text or a list of strings", out)
+            self.assertNotIn("Traceback", out)
+            code, out = run(["initiative", "status", "feature-export"])
+            self.assertIn("has_pending_answers: False", out)
+
     def test_plan_draft_json_prints_the_real_questions(self):
         """
         plan/done/cli-discoverability.md finding #2: `plan draft` only ever
