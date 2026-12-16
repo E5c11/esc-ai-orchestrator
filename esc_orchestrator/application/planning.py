@@ -161,8 +161,79 @@ def apply_plan(
 
 
 def store_plan_answers(store: StateStore, initiative_id: str, answers: dict[str, Any]) -> None:
-    """Record plan answers for a later `apply`."""
-    store.save_plan_pending_answers(initiative_id, answers)
+    """Record plan answers for a later `apply`, in the shape `apply_plan` reads (see `normalize_plan_answers`).
+
+    Answers that can't be read are refused here, naming the field, rather than stored and left to fail at apply."""
+    draft = store.get_plan_draft(initiative_id)
+    if draft is None:
+        raise NotFoundError(f"no plan draft for `{initiative_id}`; draft first")
+    store.save_plan_pending_answers(initiative_id, normalize_plan_answers(draft, answers))
+
+
+_PER_REPOSITORY_LISTS = ("components", "depends_on")
+_TEXT_FIELDS = ("scope_boundary", "rollout_needs")
+
+
+def _list_answer(field: str, value: Any) -> list[str]:
+    """A list answer, given as the list itself or as the comma-separated text the question asks for."""
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return [item.strip() for item in value if item.strip()]
+    raise InvalidInputError(
+        f"`{field}` must be comma-separated text or a list of strings, not {type(value).__name__}",
+        hint=f'e.g. "{field}": "first, second" or "{field}": ["first", "second"]',
+    )
+
+
+def normalize_plan_answers(draft: dict[str, Any], answers: Any) -> dict[str, Any]:
+    """Answers in the shape `apply_plan` reads, accepting what the draft's questions ask for.
+
+    The questions ask for plain text ("comma-separated ids", "comma-separated" conditions), which the
+    interactive flow turns into lists before storing. An answers file may give either form:
+    - `components` / `depends_on`: {repository_id: list or comma-separated text}; for a single-repository
+      draft, also the list or text alone, meaning that repository.
+    - `completion_conditions`: a list or comma-separated text.
+    - `scope_boundary` / `rollout_needs`: text (null is blank).
+    Other fields (root_cause, ...) pass through unchanged. A value of the wrong type is an
+    InvalidInputError naming the field and the shapes it takes."""
+    if not isinstance(answers, dict):
+        raise InvalidInputError(f"plan answers must be a JSON object, not {type(answers).__name__}")
+    repositories = list(draft["repositories"])
+    normalized = dict(answers)
+    for field in _PER_REPOSITORY_LISTS:
+        if field not in answers:
+            continue
+        value = answers[field]
+        if not isinstance(value, dict):
+            if len(repositories) != 1:
+                raise InvalidInputError(
+                    f"`{field}` must name the repository for each answer in a multi-repository plan",
+                    hint=f'e.g. "{field}": {{"{repositories[0]}": "a, b"}}',
+                )
+            value = {repositories[0]: value}
+        unknown = sorted(set(value) - set(repositories))
+        if unknown:
+            raise InvalidInputError(
+                f"`{field}` names {', '.join(unknown)}, which this plan does not include "
+                f"(it includes {', '.join(repositories)})"
+            )
+        normalized[field] = {
+            repository: _list_answer(f"{field}.{repository}", items) for repository, items in value.items()
+        }
+    if "completion_conditions" in answers:
+        normalized["completion_conditions"] = _list_answer("completion_conditions", answers["completion_conditions"])
+    for field in _TEXT_FIELDS:
+        if field not in answers:
+            continue
+        value = answers[field]
+        if value is None:
+            normalized[field] = ""
+        elif isinstance(value, str):
+            normalized[field] = value
+        else:
+            raise InvalidInputError(f"`{field}` must be text, not {type(value).__name__}")
+    return normalized
 
 
 @translates_engine_errors
