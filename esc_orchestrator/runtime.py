@@ -16,6 +16,7 @@ from esc_exec.claude_client import ClaudeCodeClient
 from esc_exec.claude_code_adapter import ClaudeCodeAdapter
 from esc_exec.codex_adapter import CodexAdapter, CodexClient
 from esc_exec.dependencies import refresh_stale_dependency_graph
+from esc_exec.context_entries import entry_blockers
 from esc_exec.environment import check_prerequisites
 from esc_exec.extension_loading import extension_blockers, work_type_source
 from esc_exec.extensions import CORE, default_registry
@@ -27,7 +28,7 @@ from esc_exec.grounding import (
 )
 from esc_exec.indexing import refresh_stale_indexes
 from esc_exec.json_io import write_json
-from esc_exec.manifests import declared_extensions
+from esc_exec.manifests import declared_extensions, repository_manifest_path
 from esc_exec.opencode_adapter import OpenCodeAdapter, OpenCodeClient
 from esc_exec.procedures import procedure_for
 from esc_exec.read_only import changed_paths, effective_policy, is_read_only, state_violations
@@ -37,7 +38,7 @@ from esc_exec.task_context import build_task_context, build_verification_plan
 from esc_exec.trust import UntrustedRepositoryError, require_trust
 from esc_exec.verification_execution import execute_verification_plan
 from esc_exec.worktree import repository_state, verification_root, worktree_changed_paths
-from esc_exec.yaml_io import write_yaml
+from esc_exec.yaml_io import load_yaml, write_yaml
 from esc_orchestrator.application.doctor import architecture_coverage_blockers
 from esc_orchestrator.domain.intents import procedure_verb
 
@@ -125,6 +126,11 @@ class ExtensionBlockerError(PreDispatchBlockerError):
     to load; or the task's work type belongs to an extension the repository does not declare. Checked before
     anything of the repository runs, because an extension's work type decides the stages that follow.
     """
+
+
+class TaskContextError(PreDispatchBlockerError):
+    """A task's `context:` entries are malformed, name a context command the repository does not declare, or use a
+    provider no loaded extension offers (esc_exec.context_entries)."""
 
 
 class ExtensionStageError(RunBlockedError):
@@ -250,6 +256,13 @@ class _AdapterRuntime:
         )
         if blockers:
             raise ExtensionBlockerError(blockers)
+        # The task's context entries (step 5): their kinds exist and their commands are the repository's declared
+        # ones. Running them is the adapter's, just before the agent; a malformed entry stops the run here.
+        manifest_path = repository_manifest_path(repository)
+        manifest = (load_yaml(manifest_path) if manifest_path.is_file() else None) or {}
+        context_blockers = entry_blockers(contracts["task"], manifest, registry)
+        if context_blockers:
+            raise TaskContextError(context_blockers)
         read_only = is_read_only(work_type)
         # The authoritative place the policy is decided: every submitted task (the CLI, `api.py`'s POST /tasks,
         # automatic advancement) passes through here, so a read-only work type cannot be run with edit rights by

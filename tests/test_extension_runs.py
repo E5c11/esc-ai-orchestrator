@@ -4,6 +4,7 @@ through the real runtime and scheduler. The extension is a real distribution wri
 sys.path, found through importlib.metadata exactly as an installed package is."""
 import sys
 import unittest
+from unittest import mock
 from importlib import metadata
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from esc_exec.extensions import default_registry
 from esc_exec.yaml_io import load_yaml, write_yaml
 from esc_orchestrator.application.doctor import doctor_check
 from tests.test_document_workflow import _WriteFiles
+import tests.test_orchestrator as test_orchestrator
+import tests.test_read_only_workflows as read_only_workflows
 from tests.test_read_only_workflows import _Case
 
 SOURCE = '''
@@ -28,7 +31,11 @@ def _after(context):
     CALLS.append(("after", context.work_type, context.run_dir is not None))
     return BLOCK
 
+def _rules(request):
+    return {{"paper": request.params.get("paper")}}
+
 def register(api):
+    api.context_provider("rules", provide=_rules)
     review = api.stage("review", "gate", before=_before, after=_after)
     api.work_type("audit", ["route", "implement", "verify", review, "report"])
 '''
@@ -74,10 +81,19 @@ class ExtensionRunTests(_Case):
         data["extensions"] = list(declared)
         write_yaml(manifest, data)
 
-    def audit(self):
+    def audit(self, context=None):
         self.init_git()
         files = {"content/Main.kt": "fun main() { audited() }\n"}
-        return self.run_task(f"{self.name}:audit", _WriteFiles(self.repo, files), allow_all_policy=True)
+        if context is None:
+            return self.run_task(f"{self.name}:audit", _WriteFiles(self.repo, files), allow_all_policy=True)
+        real = test_orchestrator.contracts
+
+        def with_context():
+            built = real()
+            built["task"]["context"] = context
+            return built
+        with mock.patch.object(read_only_workflows, "contracts", with_context):
+            return self.run_task(f"{self.name}:audit", _WriteFiles(self.repo, files), allow_all_policy=True)
 
     def blockers(self, run_id):
         return self.store.output_yaml(run_id, "checkpoint.yaml")["progress"]["blockers"]
@@ -132,6 +148,22 @@ class ExtensionRunTests(_Case):
         run_id, run = self.audit()
         self.assertEqual("failed", run["status"])
         self.assertIn("changed since you approved it", self.blockers(run_id)[0])
+
+    def test_task_context_entries_are_checked_before_dispatch(self):
+        self.install()
+        self.enable()
+        self.declare(self.name)
+        run_id, run = self.audit(context=[{"id": "rules", "kind": "command", "command": "undeclared"}])
+        self.assertEqual("failed", run["status"])
+        self.assertIn("not one of the repository's context_commands", self.blockers(run_id)[0])
+        self.assertEqual(sys.modules[self.module].CALLS, [])  # stopped before any stage
+
+    def test_an_extensions_context_provider_is_accepted(self):
+        self.install()
+        self.enable()
+        self.declare(self.name)
+        run_id, run = self.audit(context=[{"id": "rules", "kind": f"{self.name}:rules", "params": {"paper": "p1"}}])
+        self.assertEqual("succeeded", run["status"], run.get("error"))
 
     def test_doctor_reports_the_same_blockers(self):
         self.install()

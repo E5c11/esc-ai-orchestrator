@@ -93,6 +93,17 @@ Step 1 is that refactor, with no behaviour change.
      written by hand or, after step 6, from a template.*
 5. **Context providers.** A task's `context:` entries (core: a command whose JSON output goes into the agent's
    context; extensions may add kinds). Replaces long prose objectives that tell the agent which documents to read.
+   *Done 2026-12-16 (execution framework `extension-registry`, orchestrator `extension-api-stages`):*
+   - *core kind `command` names a command the repository declares (`esc-execution.yaml` `context_commands`), which
+     makes it part of the approved command surface (added only when declared, so existing approvals stand); the task
+     adds arguments. It runs in the live checkout, inside the run's sandbox, and must print JSON;*
+   - *an extension kind (`acme:rules`) calls the provider with the entry's `params` and the task;*
+   - *entries are checked before dispatch (and by `task doctor`), provided by every adapter just before the agent,
+     recorded under `<run>/context/`, and put in the prompt in full; over 300k characters is an error, never a
+     silent cut;*
+   - *not yet: a context command runs from the live checkout, not the base commit (step 7), and its arguments come
+     from the task, so an approved command that interprets its arguments as code (a bare `node`) is the operator's
+     choice to approve.*
 6. **Task templates** (`content-audit-dogfooding-gaps.md` #9): `template:` plus `params:`, shared includes, resolved at
    dispatch.
 7. **Gates from the base commit.** A gate's command and the files it runs are taken from the run's base revision, so an
