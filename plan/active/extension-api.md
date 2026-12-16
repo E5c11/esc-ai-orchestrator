@@ -46,8 +46,12 @@ Step 1 is that refactor, with no behaviour change.
    are not stages today (trust, index refresh, prerequisites, the read-only backstop) become core steps every run
    takes, around the stages. Planning-time stages (`route`, `scope_declare`, `objective_gate`, `plan_produce`) keep
    running at planning time. Done when every existing test passes unchanged and the run records are identical.
-2. **Registry.** `esc_exec.extensions`: work types, stages, context providers, gates, result handlers, with the
-   procedure-contract checks; the core registers its own through it, and `PROCEDURES` becomes a view of the registry.
+   *Done 2026-12-16 (branch `extension-api-stages`); verified by the test suite, not by comparing run records.*
+2. **Registry.** `esc_exec.extensions`: work types, stages (a gate is a stage of kind `gate`; an extension's stage
+   carries before/after hooks) and context providers, with the procedure-contract checks at registration; the core
+   registers its own through it, and `PROCEDURES` is the core's view of the registry. Result handlers come with
+   step 8. *Done 2026-12-16 (execution framework, branch `extension-registry`); the runtime does not yet run an
+   extension stage's hooks (step 3, with loading).*
 3. **Discovery, versioning and gates.** Entry-point loading, `API_VERSION` and each extension's required range,
    prefixes, clash errors; `escape-ai extensions list` shows each extension, its package and whether it is enabled.
    The gates (owner, 2026-12-16):
