@@ -468,6 +468,21 @@ def render_read_only_result(result: dict[str, Any]) -> list[str]:
     return lines
 
 
+def render_refused(result: dict[str, Any]) -> list[str]:
+    """Tool calls the policy refused in a run that still succeeded: listed so whoever promotes it sees what the
+    agent tried, not hidden because they no longer block it."""
+    refused = result.get("refused") or []
+    if not refused or not str(result.get("status", "")).startswith("succeeded"):
+        return []
+    lines = [f"Refused during the run ({len(refused)}; not blocking, every gate passed afterwards):"]
+    for denial in refused:
+        tool_input = denial.get("tool_input") or {}
+        detail = tool_input.get("command") or tool_input.get("file_path") or json.dumps(tool_input)
+        first_line = str(detail).splitlines()[0] if str(detail) else ""
+        lines.append(f"  - {denial.get('tool_name')}: {first_line[:160]}")
+    return lines
+
+
 def render_execution_result(result: dict[str, Any], worktree_diff: str = "") -> str:
     """The run's final report. For a task that recorded a root cause it reads as what was wrong (the root
     cause), what changed (the worktree diff) and how it was validated (the verification result) -- all values
@@ -494,6 +509,7 @@ def render_execution_result(result: dict[str, Any], worktree_diff: str = "") -> 
     validation = render_verification(result.get("verification"))
     if validation:
         lines.append(validation)
+    lines += render_refused(result)
     if worktree_diff:
         lines += ["Changes:", *(f"  {line}" for line in worktree_diff.splitlines())]
     if result.get("error"):

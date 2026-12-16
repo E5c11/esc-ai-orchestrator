@@ -171,7 +171,13 @@ class Scheduler:
                     self.store.update_run(
                         run_id, "failed", str(output), _verification_failure_summary(failures)
                     )
-                elif (denials := _permission_denials(output)):
+                elif result is None and (denials := _permission_denials(output)):
+                    # Only for a run nothing verified independently: when the task's gates ran and all
+                    # passed, a refused tool call is reported with the result (see `run_result`'s
+                    # `refused`) instead of blocking -- the agent was stopped from doing something, yet
+                    # the work it left still meets every gate, so a person reviews it at promotion
+                    # like any other run rather than babysitting a "blocked" run that succeeded.
+                    #
                     # Layer 6's third checkpoint trigger, alongside verification-
                     # failure above and the uncaught-exception branch below: the
                     # agent itself reported done (no exception, and verification

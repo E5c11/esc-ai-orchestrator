@@ -193,6 +193,9 @@ def execute_task(
         "baseline": _baseline_for(store, run_id) if work_type == "refactor" else None,
         # A document run's grounding record: what was checked (see esc_exec.grounding).
         "grounding": store.output_document(run_id, "grounding-check.json") if work_type == "document" else None,
+        # Tool calls the policy refused during a run whose gates all passed: they don't block it (see
+        # Scheduler._work), but the person promoting it must see them.
+        "refused": (store.output_document(run_id, "permission-denials.json") or {}).get("denials") or [],
     }
 
 

@@ -4,6 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
+import tests.sandbox_isolation  # noqa: F401 -- keeps sandbox homes out of the real home
 from esc_exec.manifests import component_manifest_path
 from esc_exec.worktree import ensure_worktree, finalize_worktree, worktree_branch
 from esc_exec.yaml_io import write_yaml
@@ -11,6 +12,7 @@ from esc_orchestrator.runtime import _AdapterRuntime
 from esc_orchestrator.scheduler import Scheduler
 from tests.test_orchestrator import contracts
 from tests.test_read_only_workflows import _Case
+from tests.trust_support import approve_all
 
 
 class _WorktreeAdapter:
@@ -64,6 +66,7 @@ class VerificationTreeTests(_Case):
         task_contracts["task"]["task"]["work_type"] = "feature"
         task_contracts["workspace"]["workspace"]["kind"] = kind
         try:
+            approve_all(self.registry)
             _, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
         finally:

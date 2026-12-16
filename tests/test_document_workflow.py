@@ -3,6 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
+import tests.sandbox_isolation  # noqa: F401 -- keeps sandbox homes out of the real home
 from esc_exec.worktree import ensure_worktree, finalize_worktree, worktree_branch
 from esc_orchestrator import escape_ai_cli as cli
 from esc_orchestrator.entrypoints.cli.render import render_execution_result
@@ -11,6 +12,7 @@ from esc_orchestrator.scheduler import Scheduler
 from tests.test_orchestrator import contracts
 from tests.test_read_only_workflows import _Case
 from tests.test_verification_tree import _finish
+from tests.trust_support import approve_all
 
 
 class _WriteFiles:
@@ -48,6 +50,7 @@ class DocumentTests(_Case):
         task_contracts["task"]["task"]["work_type"] = "document"
         task_contracts["workspace"]["workspace"]["kind"] = "worktree"
         try:
+            approve_all(self.registry)
             _, run_id = scheduler.submit(task_contracts)
             scheduler.queue.join()
         finally:

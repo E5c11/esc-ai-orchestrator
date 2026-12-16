@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import logging
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 from esc_exec.baseline import baseline_blockers, plan_blockers
+from esc_exec.bridge import load_machine
+from esc_exec.bridge_relay import RelayError, ask_phone_to_trust
 from esc_exec.claude_client import ClaudeCodeClient
 from esc_exec.claude_code_adapter import ClaudeCodeAdapter
 from esc_exec.codex_adapter import CodexAdapter, CodexClient
@@ -23,7 +27,9 @@ from esc_exec.json_io import write_json
 from esc_exec.opencode_adapter import OpenCodeAdapter, OpenCodeClient
 from esc_exec.read_only import changed_paths, effective_policy, is_read_only, state_violations
 from esc_exec.registry import resolve_route
+from esc_exec.sandbox import run_sandbox
 from esc_exec.task_context import build_task_context, build_verification_plan
+from esc_exec.trust import UntrustedRepositoryError, require_trust
 from esc_exec.verification_execution import execute_verification_plan
 from esc_exec.worktree import repository_state, verification_root, worktree_changed_paths
 from esc_exec.yaml_io import write_yaml
@@ -97,12 +103,64 @@ class EnvironmentPrerequisiteError(PreDispatchBlockerError):
     """
 
 
+class RepositoryTrustError(PreDispatchBlockerError):
+    """
+    Raised when the repository's command surface (its setup, inheritance and gate commands, and the scripts and
+    wrapper they depend on) is not exactly what the operator approved -- see esc_exec.trust and
+    plan/active/repository-trust.md. Nothing of the repository runs: no baseline, no agent, no gate. The blockers
+    carry the full surface (never approved) or the diff (changed) and the command that approves it.
+    """
+
+
 class IndexRefreshError(PreDispatchBlockerError):
     """
     Raised when stale repository indexes were regenerated but could not be committed. The run's worktree branches
     from the live checkout's HEAD, so uncommitted indexes would pass the pre-dispatch check while the agent still
     read the stale ones; blocking is safer than running on a different picture of the repository.
     """
+
+
+logger = logging.getLogger(__name__)
+
+# One phone question at a time: runs waiting on the same repository share one answer instead of each sending its
+# own request, and the paired phones' sign counts (bridge/machine.json) are never saved by two answers at once.
+_PHONE_LOCK = threading.Lock()
+
+
+def require_trust_or_ask_phone(registry: Path, repository_id: str, repository: Path) -> None:
+    """
+    `require_trust`, except that when a phone is paired (`esc-exec bridge pair`) an unapproved surface is sent to it
+    and the run waits for the operator's passkey-signed answer (esc_exec.bridge_relay) instead of failing. Only a
+    verified approval of exactly the current surface lets the run continue; a denial, an expired or unverifiable
+    answer, or an unreachable relay blocks it as before, with what the phone said. Other runs keep their workers.
+    """
+    try:
+        require_trust(registry, repository_id, repository)
+        return
+    except UntrustedRepositoryError as exc:
+        lines = str(exc).splitlines()
+        state = load_machine(registry)
+        if state is None or not state.paired:
+            raise RepositoryTrustError(lines) from exc
+    with _PHONE_LOCK:
+        try:
+            require_trust(registry, repository_id, repository)
+            return  # approved while this run waited for the lock
+        except UntrustedRepositoryError as exc:
+            lines = str(exc).splitlines()
+        logger.warning("repository %s: commands not approved; asked your phone and waiting for its answer",
+                       repository_id)
+        try:
+            outcome = ask_phone_to_trust(registry, repository_id, repository, report=logger.info)
+        except (RelayError, UntrustedRepositoryError) as exc:
+            raise RepositoryTrustError([*lines, f"asking your phone failed: {exc}"]) from exc
+        if outcome.decision != "approve":
+            raise RepositoryTrustError([*lines, f"your phone: {outcome.detail}"])
+        logger.warning("repository %s: %s", repository_id, outcome.detail)
+    try:
+        require_trust(registry, repository_id, repository)
+    except UntrustedRepositoryError as exc:
+        raise RepositoryTrustError(str(exc).splitlines()) from exc
 
 
 def refresh_and_commit_stale_indexes(repository: Path, task_id: str) -> list[Path]:
@@ -167,6 +225,11 @@ class _AdapterRuntime:
             repository = resolve_route(
                 self.registry, "repositories", contracts["task"]["task"]["repository"]
             )
+            if not read_only:
+                # Before anything of the repository runs (baseline, setup, gates): only commands the operator
+                # approved, exactly as they are now (esc_exec.trust), or approved on the paired phone while the run
+                # waits. Read-only runs execute no gates; their adapter still checks any worktree setup it would run.
+                require_trust_or_ask_phone(self.registry, contracts["task"]["task"]["repository"], repository)
             # Coverage gate before any agent work happens -- see
             # plan/active/headless-backdoor-mode.md task 1. build_task_context runs
             # again inside the adapter itself for the real instruction bundle; a
@@ -191,10 +254,16 @@ class _AdapterRuntime:
                 # files) against the real local environment before spending a real,
                 # subscription-metered agent dispatch on a task whose build can't even
                 # resolve its dependencies or reach the services it needs.
-                prerequisite_blockers = check_prerequisites(plan, repository)
+                # Judged against the environment the gates will really get: a sandboxed run's is cleared.
+                gate_env = run_sandbox(
+                    self.registry, contracts["task"]["task"]["repository"], repository, repository, work_type,
+                ).env or None
+                prerequisite_blockers = check_prerequisites(plan, repository, env=gate_env)
                 if prerequisite_blockers:
                     raise EnvironmentPrerequisiteError(prerequisite_blockers)
-            baseline = self._capture_baseline(repository, plan, contracts, root) if work_type == "refactor" else None
+            baseline = (
+                self._capture_baseline(repository, plan, contracts, root, self.registry) if work_type == "refactor" else None
+            )
             before = repository_state(repository) if (read_only or work_type == "document") else None
             run_dir = self.adapter.execute(
                 paths["task"], paths["workspace"], paths["adapter"], paths["policy"]
@@ -220,7 +289,12 @@ class _AdapterRuntime:
             # code as it was BEFORE the agent started. The plan itself is built from the live checkout above, so
             # an agent cannot rewrite its own gates by editing the verification profile in its worktree.
             verify_root = verification_root(repository, contracts["task"]["task"]["id"], run_dir)
-            execute_verification_plan(plan, verify_root, run_dir, relative_to=repository)
+            # The gates run the repository's own scripts, which the agent may just have edited: they get the same
+            # sandbox as the agent (esc_exec.sandbox), never the operator's credentials.
+            gate_sandbox = run_sandbox(
+                self.registry, contracts["task"]["task"]["repository"], repository, verify_root, work_type,
+            )
+            execute_verification_plan(plan, verify_root, run_dir, relative_to=repository, sandbox=gate_sandbox)
             if baseline is not None:
                 # Kept with the run as the record of what "behaviour unchanged" meant for this refactor.
                 write_json(run_dir / "baseline-verification-result.json", baseline)
@@ -255,7 +329,9 @@ class _AdapterRuntime:
             raise DocumentGroundingError(blockers)
 
     @staticmethod
-    def _capture_baseline(repository: Path, plan: dict[str, Any], contracts: dict[str, Any], root: Path) -> dict[str, Any]:
+    def _capture_baseline(
+        repository: Path, plan: dict[str, Any], contracts: dict[str, Any], root: Path, registry: Path,
+    ) -> dict[str, Any]:
         """The `baseline_capture` stage: run the task's checks against the untouched code before dispatch and refuse
         the refactor unless that baseline is meaningful (esc_exec.baseline). Raises BaselineError."""
         blockers = plan_blockers(plan)
@@ -271,7 +347,10 @@ class _AdapterRuntime:
             ])
         baseline_dir = repository / ".esc-ai" / "runs" / f"baseline-{contracts['task']['task']['id']}-{uuid.uuid4().hex[:8]}"
         baseline_dir.mkdir(parents=True)
-        baseline = execute_verification_plan(plan, repository, baseline_dir, relative_to=repository)
+        sandbox = run_sandbox(
+            registry, contracts["task"]["task"]["repository"], repository, repository, contracts["task"]["task"].get("work_type"),
+        )
+        baseline = execute_verification_plan(plan, repository, baseline_dir, relative_to=repository, sandbox=sandbox)
         blockers = baseline_blockers(baseline)
         if blockers:
             raise BaselineError(blockers)

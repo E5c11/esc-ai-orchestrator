@@ -6,9 +6,12 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from esc_exec.baseline import plan_blockers
+from esc_exec.bridge import load_machine
 from esc_exec.environment import check_prerequisites
 from esc_exec.read_only import is_read_only
+from esc_exec.sandbox import SandboxError, run_sandbox
 from esc_exec.task_context import build_task_context, build_verification_plan
+from esc_exec.trust import trust_status
 from esc_exec.yaml_io import load_yaml
 
 
@@ -37,11 +40,31 @@ def doctor_check(repository: Path, task_path: Path, registry: Path) -> list[str]
         root = Path(temp)
         context = build_task_context(repository, task_path, root / "task-context.json", registry_path=registry)
         blockers = architecture_coverage_blockers(context)
-        work_type = load_yaml(task_path)["task"].get("work_type")
+        task = load_yaml(task_path)["task"]
+        work_type = task.get("work_type")
+        # The sandbox the run would get (esc_exec.sandbox): bubblewrap missing or an unknown access level blocks
+        # here, before dispatch, and prerequisites are judged against the environment the gates would really see.
+        try:
+            gate_env = run_sandbox(registry, task["repository"], repository, repository, work_type).env or None
+        except SandboxError as exc:
+            return [*blockers, str(exc)]
+        if not is_read_only(work_type):
+            state, lines, _ = trust_status(registry, task["repository"], repository)
+            if state != "trusted":
+                heading = "never approved to run commands" if state == "untrusted" else "commands changed since approval"
+                machine = load_machine(registry)
+                phone = (
+                    "; or start the run and approve on your paired phone"
+                    if machine is not None and machine.paired else ""
+                )
+                blockers.append(
+                    f"repository {task['repository']}: {heading} ({len(lines)} line(s)); "
+                    f"review and approve with: esc-exec trust {task['repository']}{phone}"
+                )
         if is_read_only(work_type):
             return blockers  # no verification gates run for read-only work, so no prerequisites to check
         plan = build_verification_plan(repository, task_path, root / "verification-plan.json")
         if work_type == "refactor":
             blockers += plan_blockers(plan)  # the static half of baseline_capture; running it is the run's job
-        blockers += check_prerequisites(plan, repository)
+        blockers += check_prerequisites(plan, repository, env=gate_env)
         return blockers
