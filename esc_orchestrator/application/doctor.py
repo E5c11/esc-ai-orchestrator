@@ -8,6 +8,9 @@ from typing import Any
 from esc_exec.baseline import plan_blockers
 from esc_exec.bridge import load_machine
 from esc_exec.environment import check_prerequisites
+from esc_exec.extension_loading import extension_blockers
+from esc_exec.extensions import default_registry
+from esc_exec.manifests import declared_extensions
 from esc_exec.read_only import is_read_only
 from esc_exec.sandbox import SandboxError, run_sandbox
 from esc_exec.task_context import build_task_context, build_verification_plan
@@ -38,10 +41,16 @@ def doctor_check(repository: Path, task_path: Path, registry: Path) -> list[str]
     """
     with TemporaryDirectory() as temp:
         root = Path(temp)
-        context = build_task_context(repository, task_path, root / "task-context.json", registry_path=registry)
-        blockers = architecture_coverage_blockers(context)
         task = load_yaml(task_path)["task"]
         work_type = task.get("work_type")
+        # Extensions first, as in the run: they decide the work type's stages and whether it is read-only.
+        blockers = extension_blockers(
+            registry, default_registry(), task["repository"], declared_extensions(repository), work_type,
+        )
+        if blockers:
+            return blockers
+        context = build_task_context(repository, task_path, root / "task-context.json", registry_path=registry)
+        blockers = architecture_coverage_blockers(context)
         # The sandbox the run would get (esc_exec.sandbox): bubblewrap missing or an unknown access level blocks
         # here, before dispatch, and prerequisites are judged against the environment the gates would really see.
         try:

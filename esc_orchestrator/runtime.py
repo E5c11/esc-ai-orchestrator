@@ -17,6 +17,8 @@ from esc_exec.claude_code_adapter import ClaudeCodeAdapter
 from esc_exec.codex_adapter import CodexAdapter, CodexClient
 from esc_exec.dependencies import refresh_stale_dependency_graph
 from esc_exec.environment import check_prerequisites
+from esc_exec.extension_loading import extension_blockers, work_type_source
+from esc_exec.extensions import CORE, default_registry
 from esc_exec.grounding import (
     count_references,
     grounding_blockers,
@@ -25,6 +27,7 @@ from esc_exec.grounding import (
 )
 from esc_exec.indexing import refresh_stale_indexes
 from esc_exec.json_io import write_json
+from esc_exec.manifests import declared_extensions
 from esc_exec.opencode_adapter import OpenCodeAdapter, OpenCodeClient
 from esc_exec.procedures import procedure_for
 from esc_exec.read_only import changed_paths, effective_policy, is_read_only, state_violations
@@ -113,6 +116,20 @@ class RepositoryTrustError(PreDispatchBlockerError):
     plan/active/repository-trust.md. Nothing of the repository runs: no baseline, no agent, no gate. The blockers
     carry the full surface (never approved) or the diff (changed) and the command that approves it.
     """
+
+
+class ExtensionBlockerError(PreDispatchBlockerError):
+    """
+    Raised when the extensions a run needs are not usable here (esc_exec.extension_loading): one the repository
+    declares is missing, the wrong version, not enabled for this repository, changed since it was approved, or failed
+    to load; or the task's work type belongs to an extension the repository does not declare. Checked before
+    anything of the repository runs, because an extension's work type decides the stages that follow.
+    """
+
+
+class ExtensionStageError(RunBlockedError):
+    """An extension's stage hook returned blockers: the stage (a gate, usually) did not pass. A `before` hook's
+    blockers stop the run before dispatch; an `after` hook's fail it after the agent ran."""
 
 
 class IndexRefreshError(PreDispatchBlockerError):
@@ -222,21 +239,34 @@ class _AdapterRuntime:
         (plan/active/extension-api.md step 1).
         """
         work_type = contracts["task"]["task"].get("work_type")
+        repository_id = contracts["task"]["task"]["repository"]
+        repository = resolve_route(self.registry, "repositories", repository_id)
+        # Extensions first (plan/active/extension-api.md step 4): an extension's work type decides the stages, and
+        # whether it is read-only, so nothing below can be judged until the extensions this run needs are loaded
+        # and allowed here. Only enabled extensions, at their approved code, are ever imported.
+        registry = default_registry()
+        blockers = extension_blockers(
+            self.registry, registry, repository_id, declared_extensions(repository), work_type,
+        )
+        if blockers:
+            raise ExtensionBlockerError(blockers)
         read_only = is_read_only(work_type)
         # The authoritative place the policy is decided: every submitted task (the CLI, `api.py`'s POST /tasks,
         # automatic advancement) passes through here, so a read-only work type cannot be run with edit rights by
         # supplying a permissive policy from somewhere else.
         contracts = {**contracts, "policy": effective_policy(contracts["policy"], work_type)}
-        stages = [stage for stage in procedure_for(procedure_verb(work_type)) if stage.name in STAGE_RUNNERS]
+        if work_type_source(work_type) == CORE:
+            procedure = procedure_for(procedure_verb(work_type))
+        else:
+            procedure = registry.procedure_for(work_type)
+        stages = [_runner_for(stage.name, registry) for stage in procedure]
+        stages = [runner for runner in stages if runner is not None]
         with TemporaryDirectory() as temp:
             root = Path(temp)
             paths = {}
             for kind in ("task", "workspace", "adapter", "policy"):
                 paths[kind] = root / f"{kind}.yaml"
                 write_yaml(paths[kind], contracts[kind])
-            repository = resolve_route(
-                self.registry, "repositories", contracts["task"]["task"]["repository"]
-            )
             ctx = RunContext(
                 contracts=contracts, registry=self.registry, repository=repository, root=root, paths=paths,
                 work_type=work_type, read_only=read_only,
@@ -278,15 +308,15 @@ class _AdapterRuntime:
                 prerequisite_blockers = check_prerequisites(ctx.plan, repository, env=gate_env)
                 if prerequisite_blockers:
                     raise EnvironmentPrerequisiteError(prerequisite_blockers)
-            for stage in stages:
-                STAGE_RUNNERS[stage.name].before(self, ctx)
+            for runner in stages:
+                runner.before(self, ctx)
             if read_only:
                 ctx.before = repository_state(repository)
             ctx.run_dir = self.adapter.execute(
                 paths["task"], paths["workspace"], paths["adapter"], paths["policy"]
             )
-            for stage in stages:
-                STAGE_RUNNERS[stage.name].after(self, ctx)
+            for runner in stages:
+                runner.after(self, ctx)
             if read_only:
                 # No verification gates for read-only work (its procedure has no `verify` stage: nothing was
                 # supposed to change, and a test run can itself write build output that would read as a violation).
@@ -433,6 +463,31 @@ STAGE_RUNNERS: dict[str, StageRunner] = {
     "grounding_check": StageRunner(before=_grounding_before, after=_grounding_after),
     "verify": StageRunner(after=_verify_after),
 }
+
+
+def _extension_hook(stage_name: str, hook, when: str) -> Callable[["_AdapterRuntime", RunContext], None]:
+    """An extension stage's hook (esc_exec.extensions.StageHooks), called with the run's context. It returns None or
+    a list of blockers; blockers stop the run (before dispatch) or fail it (after)."""
+    def run(runtime: "_AdapterRuntime", ctx: RunContext) -> None:
+        blockers = hook(ctx)
+        if blockers:
+            lines = [f"{stage_name}: {blocker}" for blocker in blockers]
+            raise ExtensionBlockerError(lines) if when == "before" else ExtensionStageError(lines)
+    return run
+
+
+def _runner_for(stage_name: str, registry) -> StageRunner | None:
+    """The core's runner for a core stage, or one built from an extension stage's hooks; None for a stage that has
+    nothing to do during a run (planning-time stages, `report`)."""
+    if stage_name in STAGE_RUNNERS:
+        return STAGE_RUNNERS[stage_name]
+    hooks = registry.stage_hooks.get(stage_name)
+    if hooks is None:
+        return None
+    return StageRunner(
+        before=_extension_hook(stage_name, hooks.before, "before") if hooks.before else _noop,
+        after=_extension_hook(stage_name, hooks.after, "after") if hooks.after else _noop,
+    )
 
 
 class OpenCodeRuntime(_AdapterRuntime):

@@ -74,15 +74,23 @@ Step 1 is that refactor, with no behaviour change.
      bridge and the phone app; until then an extension can only be enabled at the machine.*
    - *Gate 4's policy ceiling holds by construction (the API has no way to grant permissions); gate commands from
      the base commit are step 7.*
-   - *The runtime does not load extensions yet: loading at start, `require_enabled_for` at dispatch and running an
-     extension stage's hooks move to step 4, with the repository's declaration.*
+   - *Loading in runs, the per-repository check at dispatch and running hooks: done in step 4.*
 
    **Known limit.** An enabled extension's own Python runs in-process with escape-ai's rights: the gates decide whether
    it runs, not what it can do once running (calls it makes through the API, such as commands and sub-sessions, go
    through the sandbox as usual). Acceptable while extensions come from the operator. Future step, not planned yet:
    run extension code in a separate process inside the sandbox, with declared access.
 4. **Repositories declare what they need.** `esc-execution.yaml` `extensions: [name>=x]`; the doctor and dispatch
-   check it.
+   check it. *Done 2026-12-16 (execution framework `extension-registry`, orchestrator `extension-api-stages`):*
+   - *a run loads every enabled extension at its approved code before anything else, and is blocked before
+     dispatch when a declared extension is missing, the wrong version, not enabled for the repository, changed, or
+     fails to load; `task doctor` reports the same;*
+   - *a task's `work_type` may be an extension's (`acme:audit`), only if its repository declares that extension;
+     its procedure comes from the registry and its stages' hooks run before and after dispatch in procedure order.
+     A hook returns blockers to stop (before) or fail (after) the run. A read-only extension work type gets the
+     core's read-only enforcement;*
+   - *not yet: planning (`escape-ai` verbs, the AI planner) only produces core work types, so an extension's task is
+     written by hand or, after step 6, from a template.*
 5. **Context providers.** A task's `context:` entries (core: a command whose JSON output goes into the agent's
    context; extensions may add kinds). Replaces long prose objectives that tell the agent which documents to read.
 6. **Task templates** (`content-audit-dogfooding-gaps.md` #9): `template:` plus `params:`, shared includes, resolved at
