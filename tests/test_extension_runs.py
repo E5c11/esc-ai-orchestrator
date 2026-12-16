@@ -28,7 +28,7 @@ def _before(context):
     CALLS.append(("before", context.work_type, context.run_dir is None))
 
 def _after(context):
-    CALLS.append(("after", context.work_type, context.run_dir is not None))
+    CALLS.append(("after", context.work_type, (context.changed_root / "content" / "Main.kt").read_text()))
     return BLOCK
 
 def _rules(request):
@@ -106,7 +106,8 @@ class ExtensionRunTests(_Case):
         self.assertEqual("succeeded", run["status"], run.get("error"))
         calls = sys.modules[self.module].CALLS
         work_type = f"{self.name}:audit"
-        self.assertEqual(calls, [("before", work_type, True), ("after", work_type, True)])
+        # The after hook reads the agent's change from the tree it changed (here its worktree).
+        self.assertEqual(calls, [("before", work_type, True), ("after", work_type, "fun main() { audited() }\n")])
         self.assertTrue((Path(run["output_path"]) / "verification-plan.json").is_file())  # the core's verify ran
 
     def test_an_after_hooks_blockers_fail_the_run(self):

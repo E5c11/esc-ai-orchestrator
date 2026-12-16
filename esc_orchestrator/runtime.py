@@ -425,6 +425,14 @@ class RunContext:
     def task_id(self) -> str:
         return self.contracts["task"]["task"]["id"]
 
+    @property
+    def changed_root(self) -> Path:
+        """The tree the agent changed, once it has run: its worktree when it worked in one, else the live checkout.
+        What a stage after dispatch should read the agent's output from (the verify stage tests the same tree)."""
+        if self.run_dir is None:
+            return self.repository
+        return verification_root(self.repository, self.task_id, self.run_dir)
+
 
 def _noop(runtime: "_AdapterRuntime", ctx: RunContext) -> None:
     return None
