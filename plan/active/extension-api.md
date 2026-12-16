@@ -21,8 +21,9 @@ types are registered through the same API, so it is exercised by every run.
 - **Discovery by entry points.** A package registers `register(api)` under the entry-point group `esc_ai.extensions`.
 - **Only installed code is trusted.** A target repository can never load code into escape-ai; it can only declare
   which extensions it needs (`esc-execution.yaml` `extensions:`), and a run fails before dispatch when one is missing
-  or the wrong version. Installing a package is the act of trusting it (as approving a repository's commands is, in
-  `repository-trust.md`).
+  or the wrong version.
+- **Installing is not trusting.** An extension runs only when the operator has enabled it, pinned to its exact code,
+  for named repositories (gates below, built in step 3).
 - **Names are prefixed** (`acme:review`); a clash between two extensions, or with the core, is an error at load.
 - **The procedure contract still holds** (VISION.md): an extension's work type is built from stages and must keep
   `verify` and `report`; a write procedure has `implement`; a read-only one has none. The core checks this at load.
@@ -47,8 +48,26 @@ Step 1 is that refactor, with no behaviour change.
    running at planning time. Done when every existing test passes unchanged and the run records are identical.
 2. **Registry.** `esc_exec.extensions`: work types, stages, context providers, gates, result handlers, with the
    procedure-contract checks; the core registers its own through it, and `PROCEDURES` becomes a view of the registry.
-3. **Discovery and versioning.** Entry-point loading, `API_VERSION` and each extension's required range, prefixes,
-   clash errors; `escape-ai extensions list` shows what is loaded and from which package.
+3. **Discovery, versioning and gates.** Entry-point loading, `API_VERSION` and each extension's required range,
+   prefixes, clash errors; `escape-ai extensions list` shows each extension, its package and whether it is enabled.
+   The gates (owner, 2026-12-16):
+   1. **Enabled by name.** Only extensions the operator has enabled (`escape-ai extensions enable <name>`) are
+      imported; anything else installed under `esc_ai.extensions`, such as a package pulled in as a dependency, is
+      listed as installed, not enabled, and never imported.
+   2. **Pinned to its code.** Enabling records the package version and a hash of its installed files; a change
+      (upgrade or tampering) disables it until approved again, through the same approval as repository trust
+      (`repository-trust.md`), paired phone included.
+   3. **Per repository.** An extension is enabled for named repositories; a task in any other repository cannot reach
+      its work types or stages, whatever the repository's configuration or the task asks for. A repository may declare
+      what it needs (step 4) but never installs or enables anything.
+   4. **Core rules at load.** The procedure contract, the operator's policy as a ceiling on the agent's permissions,
+      and gate commands from the base commit (step 7) are checked when the extension loads; one that fails them is
+      not loaded.
+
+   **Known limit.** An enabled extension's own Python runs in-process with escape-ai's rights: the gates decide whether
+   it runs, not what it can do once running (calls it makes through the API, such as commands and sub-sessions, go
+   through the sandbox as usual). Acceptable while extensions come from the operator. Future step, not planned yet:
+   run extension code in a separate process inside the sandbox, with declared access.
 4. **Repositories declare what they need.** `esc-execution.yaml` `extensions: [name>=x]`; the doctor and dispatch
    check it.
 5. **Context providers.** A task's `context:` entries (core: a command whose JSON output goes into the agent's
