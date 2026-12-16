@@ -150,6 +150,13 @@ class ExtensionRunTests(_Case):
         self.assertEqual("failed", run["status"])
         self.assertIn("changed since you approved it", self.blockers(run_id)[0])
 
+    def test_declaring_an_extension_does_not_stop_other_work_on_a_machine_without_it(self):
+        self.declare(self.name)  # not installed, not enabled here
+        self.init_git()
+        files = {"content/Main.kt": "fun main() { fixed() }\n"}
+        run_id, run = self.run_task("feature", _WriteFiles(self.repo, files), allow_all_policy=True)
+        self.assertEqual("succeeded", run["status"], run.get("error"))
+
     def test_task_context_entries_are_checked_before_dispatch(self):
         self.install()
         self.enable()

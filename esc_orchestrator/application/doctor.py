@@ -48,6 +48,7 @@ def doctor_check(repository: Path, task_path: Path, registry: Path) -> list[str]
         # Extensions first, as in the run: they decide the work type's stages and whether it is read-only.
         blockers = extension_blockers(
             registry, default_registry(), task["repository"], declared_extensions(repository), work_type,
+            context_kinds=[entry.get("kind") for entry in task_document.get("context") or [] if isinstance(entry, dict)],
         )
         if blockers:
             return blockers

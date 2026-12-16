@@ -84,7 +84,8 @@ Step 1 is that refactor, with no behaviour change.
    check it. *Done 2026-12-16 (execution framework `extension-registry`, orchestrator `extension-api-stages`):*
    - *a run loads every enabled extension at its approved code before anything else, and is blocked before
      dispatch when a declared extension is missing, the wrong version, not enabled for the repository, changed, or
-     fails to load; `task doctor` reports the same;*
+     fails to load; `task doctor` reports the same. An extension is checked only by a run that uses it (its work
+     type or a context kind), so declaring one never stops a repository's other work on a machine without it;*
    - *a task's `work_type` may be an extension's (`acme:audit`), only if its repository declares that extension;
      its procedure comes from the registry and its stages' hooks run before and after dispatch in procedure order.
      A hook returns blockers to stop (before) or fail (after) the run. A read-only extension work type gets the

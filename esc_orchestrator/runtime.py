@@ -253,6 +253,7 @@ class _AdapterRuntime:
         registry = default_registry()
         blockers = extension_blockers(
             self.registry, registry, repository_id, declared_extensions(repository), work_type,
+            context_kinds=_context_kinds(contracts["task"]),
         )
         if blockers:
             raise ExtensionBlockerError(blockers)
@@ -484,6 +485,10 @@ STAGE_RUNNERS: dict[str, StageRunner] = {
     "grounding_check": StageRunner(before=_grounding_before, after=_grounding_after),
     "verify": StageRunner(after=_verify_after),
 }
+
+
+def _context_kinds(task_document: dict[str, Any]) -> list[Any]:
+    return [entry.get("kind") for entry in task_document.get("context") or [] if isinstance(entry, dict)]
 
 
 def _extension_hook(stage_name: str, hook, when: str) -> Callable[["_AdapterRuntime", RunContext], None]:
