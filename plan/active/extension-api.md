@@ -53,7 +53,8 @@ Step 1 is that refactor, with no behaviour change.
    step 8. *Done 2026-12-16 (execution framework, branch `extension-registry`); the runtime does not yet run an
    extension stage's hooks (step 3, with loading).*
 3. **Discovery, versioning and gates.** Entry-point loading, `API_VERSION` and each extension's required range,
-   prefixes, clash errors; `escape-ai extensions list` shows each extension, its package and whether it is enabled.
+   prefixes, clash errors; `esc-exec extensions` (beside `esc-exec trust`) shows each extension, its package and
+   whether it is enabled.
    The gates (owner, 2026-12-16):
    1. **Enabled by name.** Only extensions the operator has enabled (`escape-ai extensions enable <name>`) are
       imported; anything else installed under `esc_ai.extensions`, such as a package pulled in as a dependency, is
@@ -67,6 +68,14 @@ Step 1 is that refactor, with no behaviour change.
    4. **Core rules at load.** The procedure contract, the operator's policy as a ceiling on the agent's permissions,
       and gate commands from the base commit (step 7) are checked when the extension loads; one that fails them is
       not loaded.
+
+   *Done 2026-12-16 (execution framework, branch `extension-registry`, `esc_exec.extension_loading`), except:*
+   - *Phone approval of an extension: enabling is terminal-only for now. The phone needs a new request kind in the
+     bridge and the phone app; until then an extension can only be enabled at the machine.*
+   - *Gate 4's policy ceiling holds by construction (the API has no way to grant permissions); gate commands from
+     the base commit are step 7.*
+   - *The runtime does not load extensions yet: loading at start, `require_enabled_for` at dispatch and running an
+     extension stage's hooks move to step 4, with the repository's declaration.*
 
    **Known limit.** An enabled extension's own Python runs in-process with escape-ai's rights: the gates decide whether
    it runs, not what it can do once running (calls it makes through the API, such as commands and sub-sessions, go
