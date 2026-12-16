@@ -77,8 +77,25 @@ repositories.
   wrapper; a Node repository shows the npm script behind each command; ampm-kmp shows the Firebase configuration files
   it copies into every worktree and pins its launch-check script.
 
-## Next (step 3)
+## Step 3: approve from the phone (built)
 
-A changed surface currently blocks the run until `esc-exec trust` is run at the machine. Step 3 queues it as a
-boundary action instead: the run is parked, the operator gets a push notification with the diff and approves or
-rejects from the phone; other work keeps running.
+When a phone is paired (`esc-exec bridge pair`), a run on a repository whose command surface is not approved no
+longer fails at the machine. It sends the surface to the paired phones through the bridge, sealed, and waits for a
+passkey-signed answer. Only a verified approval of exactly the surface that was shown lets the run continue; it is
+recorded as `esc-exec trust` would record it. A denial, an expired or unverifiable answer, or an unreachable relay
+blocks the run as before, with what the phone said. Runs waiting on the same repository share one question.
+
+Used on a real repository (2026-12-15/16): each new npm script added by a task was approved from the phone, and the
+next run went ahead.
+
+## Still open
+
+- **Park the run instead of waiting.** The run's process waits for the answer (up to the request's lifetime) rather
+  than being parked as a boundary action while other work keeps running.
+- **Push notifications.** Not yet seen end to end: the operator's phone had notifications off, so requests were
+  answered by opening the bridge site.
+- **A brief network failure fails the run.** One failed name lookup while sending the request ended the run with
+  "asking your phone failed"; sending (and polling) should retry for a short while first.
+- **Late log lines when redirected.** With the run's output sent to a file, "approved on <phone>" and the lines
+  after it appeared only when the run ended, so for its whole length the log read "waiting for its answer". The
+  run's output should be flushed line by line.
