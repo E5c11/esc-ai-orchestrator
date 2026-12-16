@@ -25,6 +25,19 @@ if set(INTENT_WORK_TYPES) != set(PROCEDURES):  # an explicit check, not `assert`
     raise RuntimeError("INTENT_WORK_TYPES must cover exactly esc_exec.procedures.PROCEDURES")
 
 
+_VERB_FOR_WORK_TYPE: dict[str, str] = {work_type: verb for verb, work_type in INTENT_WORK_TYPES.items() if work_type}
+
+
+def procedure_verb(work_type: str | None) -> str:
+    """The procedure (esc_exec.procedures) a task's `work_type` (esc_exec.planning.WORK_TYPES) runs. A task with no
+    work_type runs the full change procedure, as it always has."""
+    if work_type is None:
+        return "feature"
+    if work_type not in _VERB_FOR_WORK_TYPE:
+        raise ValueError(f"unknown work_type {work_type!r}")
+    return _VERB_FOR_WORK_TYPE[work_type]
+
+
 INTENT_SUMMARIES: dict[str, str] = {
     "fix": "Fix a bug: capture the root cause first, then change and verify.",
     "feature": "Add new behavior, gated on architecture coverage and verification.",

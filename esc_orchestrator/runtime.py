@@ -4,9 +4,10 @@ import logging
 import subprocess
 import threading
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Callable
 
 from esc_exec.baseline import baseline_blockers, plan_blockers
 from esc_exec.bridge import load_machine
@@ -25,6 +26,7 @@ from esc_exec.grounding import (
 from esc_exec.indexing import refresh_stale_indexes
 from esc_exec.json_io import write_json
 from esc_exec.opencode_adapter import OpenCodeAdapter, OpenCodeClient
+from esc_exec.procedures import procedure_for
 from esc_exec.read_only import changed_paths, effective_policy, is_read_only, state_violations
 from esc_exec.registry import resolve_route
 from esc_exec.sandbox import run_sandbox
@@ -34,6 +36,7 @@ from esc_exec.verification_execution import execute_verification_plan
 from esc_exec.worktree import repository_state, verification_root, worktree_changed_paths
 from esc_exec.yaml_io import write_yaml
 from esc_orchestrator.application.doctor import architecture_coverage_blockers
+from esc_orchestrator.domain.intents import procedure_verb
 
 # escape-ai's own files; changes there are the tool working, never the user's uncommitted work.
 _TOOL_OWNED = (".esc-ai/", ".orchestrator/")
@@ -210,12 +213,21 @@ class _AdapterRuntime:
     registry: Path
 
     def execute(self, contracts: dict[str, Any]) -> Path:
+        """
+        Core steps every run takes, around the stages of the task's procedure (esc_exec.procedures): before
+        dispatch, the effective policy, trust, index refresh, the task context and its architecture coverage, and
+        for work that may edit the verification plan and its prerequisites; then each stage's `before` hook in
+        procedure order, the dispatch, and each stage's `after` hook in procedure order. Read-only work also gets
+        the before/after state backstop. Which stages run is the procedure's to say, never this method's
+        (plan/active/extension-api.md step 1).
+        """
         work_type = contracts["task"]["task"].get("work_type")
         read_only = is_read_only(work_type)
         # The authoritative place the policy is decided: every submitted task (the CLI, `api.py`'s POST /tasks,
         # automatic advancement) passes through here, so a read-only work type cannot be run with edit rights by
         # supplying a permissive policy from somewhere else.
         contracts = {**contracts, "policy": effective_policy(contracts["policy"], work_type)}
+        stages = [stage for stage in procedure_for(procedure_verb(work_type)) if stage.name in STAGE_RUNNERS]
         with TemporaryDirectory() as temp:
             root = Path(temp)
             paths = {}
@@ -225,17 +237,23 @@ class _AdapterRuntime:
             repository = resolve_route(
                 self.registry, "repositories", contracts["task"]["task"]["repository"]
             )
+            ctx = RunContext(
+                contracts=contracts, registry=self.registry, repository=repository, root=root, paths=paths,
+                work_type=work_type, read_only=read_only,
+            )
             if not read_only:
                 # Before anything of the repository runs (baseline, setup, gates): only commands the operator
                 # approved, exactly as they are now (esc_exec.trust), or approved on the paired phone while the run
                 # waits. Read-only runs execute no gates; their adapter still checks any worktree setup it would run.
-                require_trust_or_ask_phone(self.registry, contracts["task"]["task"]["repository"], repository)
+                require_trust_or_ask_phone(self.registry, ctx.task_id_repository, repository)
             # Coverage gate before any agent work happens -- see
             # plan/active/headless-backdoor-mode.md task 1. build_task_context runs
             # again inside the adapter itself for the real instruction bundle; a
             # second cheap, local-file-only call here is accepted so the gate can
             # run strictly before dispatch, not after inspecting the adapter's
-            # internal state.
+            # internal state. It runs for every work type, including those whose
+            # procedure does not list `architecture_gate` (`document`): the gate's
+            # interactive half is a planning-time stage, this check is the core's.
             # Indexes go stale whenever a merged change adds or removes source files; regenerate and commit
             # them here rather than failing the run (see plan/active/escape-ai-improvements.md #11).
             refresh_and_commit_stale_indexes(repository, contracts["task"]["task"]["id"])
@@ -245,9 +263,8 @@ class _AdapterRuntime:
             blockers = architecture_coverage_blockers(context)
             if blockers:
                 raise ArchitectureCoverageError(blockers)
-            plan = None
             if not read_only:
-                plan = build_verification_plan(repository, paths["task"], root / "verification-plan.json")
+                ctx.plan = build_verification_plan(repository, paths["task"], root / "verification-plan.json")
                 # Pre-flight environment check -- see
                 # plan/active/pre-flight-doctor-and-gate-prerequisites.md. Resolves the
                 # plan's declared gate prerequisites (env vars, TCP services, credential
@@ -256,49 +273,33 @@ class _AdapterRuntime:
                 # resolve its dependencies or reach the services it needs.
                 # Judged against the environment the gates will really get: a sandboxed run's is cleared.
                 gate_env = run_sandbox(
-                    self.registry, contracts["task"]["task"]["repository"], repository, repository, work_type,
+                    self.registry, ctx.task_id_repository, repository, repository, work_type,
                 ).env or None
-                prerequisite_blockers = check_prerequisites(plan, repository, env=gate_env)
+                prerequisite_blockers = check_prerequisites(ctx.plan, repository, env=gate_env)
                 if prerequisite_blockers:
                     raise EnvironmentPrerequisiteError(prerequisite_blockers)
-            baseline = (
-                self._capture_baseline(repository, plan, contracts, root, self.registry) if work_type == "refactor" else None
-            )
-            before = repository_state(repository) if (read_only or work_type == "document") else None
-            run_dir = self.adapter.execute(
+            for stage in stages:
+                STAGE_RUNNERS[stage.name].before(self, ctx)
+            if read_only:
+                ctx.before = repository_state(repository)
+            ctx.run_dir = self.adapter.execute(
                 paths["task"], paths["workspace"], paths["adapter"], paths["policy"]
             )
-            if work_type == "document":
-                self._check_grounding(repository, contracts["task"]["task"]["id"], run_dir, before)
+            for stage in stages:
+                STAGE_RUNNERS[stage.name].after(self, ctx)
             if read_only:
                 # No verification gates for read-only work (its procedure has no `verify` stage: nothing was
                 # supposed to change, and a test run can itself write build output that would read as a violation).
                 # Instead the backstop: compare the repository before and after, whatever the adapter and policy.
                 after = repository_state(repository)
-                violations = state_violations(before, after)
-                check = {"checked": before is not None and after is not None, "violations": violations}
-                write_json(run_dir / "read-only-check.json", check)
+                violations = state_violations(ctx.before, after)
+                check = {"checked": ctx.before is not None and after is not None, "violations": violations}
+                write_json(ctx.run_dir / "read-only-check.json", check)
                 if violations:
                     raise ReadOnlyViolationError([
                         f"a read-only {work_type} run changed the repository: {violation}" for violation in violations
                     ])
-                return run_dir
-            write_json(run_dir / "verification-plan.json", plan)
-            # Verify the tree the agent actually changed: a run that edited a disposable worktree has its changes
-            # only there until a human promotes them, so running the gates in the live checkout would test the
-            # code as it was BEFORE the agent started. The plan itself is built from the live checkout above, so
-            # an agent cannot rewrite its own gates by editing the verification profile in its worktree.
-            verify_root = verification_root(repository, contracts["task"]["task"]["id"], run_dir)
-            # The gates run the repository's own scripts, which the agent may just have edited: they get the same
-            # sandbox as the agent (esc_exec.sandbox), never the operator's credentials.
-            gate_sandbox = run_sandbox(
-                self.registry, contracts["task"]["task"]["repository"], repository, verify_root, work_type,
-            )
-            execute_verification_plan(plan, verify_root, run_dir, relative_to=repository, sandbox=gate_sandbox)
-            if baseline is not None:
-                # Kept with the run as the record of what "behaviour unchanged" meant for this refactor.
-                write_json(run_dir / "baseline-verification-result.json", baseline)
-            return run_dir
+            return ctx.run_dir
 
     @staticmethod
     def _check_grounding(repository: Path, task_id: str, run_dir: Path, before: dict[str, Any] | None) -> None:
@@ -355,6 +356,83 @@ class _AdapterRuntime:
         if blockers:
             raise BaselineError(blockers)
         return baseline
+
+
+@dataclass
+class RunContext:
+    """What one run's stages share: the contracts and where they were written, the repository, and what earlier
+    steps produced (the verification plan, the run directory, a before-state, a baseline)."""
+    contracts: dict[str, Any]
+    registry: Path
+    repository: Path
+    root: Path
+    paths: dict[str, Path]
+    work_type: str | None
+    read_only: bool
+    plan: dict[str, Any] | None = None
+    run_dir: Path | None = None
+    before: dict[str, Any] | None = None
+    baseline: dict[str, Any] | None = None
+
+    @property
+    def task_id_repository(self) -> str:
+        return self.contracts["task"]["task"]["repository"]
+
+    @property
+    def task_id(self) -> str:
+        return self.contracts["task"]["task"]["id"]
+
+
+def _noop(runtime: "_AdapterRuntime", ctx: RunContext) -> None:
+    return None
+
+
+@dataclass(frozen=True)
+class StageRunner:
+    """A runtime stage's implementation: `before` runs before the agent is dispatched, `after` once it returns,
+    each in the order the procedure lists its stages. Planning-time stages (route, scope_declare, objective_gate,
+    plan_produce, root_cause) and `report` have no runner: they happen outside a run."""
+    before: Callable[["_AdapterRuntime", RunContext], None] = _noop
+    after: Callable[["_AdapterRuntime", RunContext], None] = _noop
+
+
+def _baseline_before(runtime: "_AdapterRuntime", ctx: RunContext) -> None:
+    ctx.baseline = runtime._capture_baseline(ctx.repository, ctx.plan, ctx.contracts, ctx.root, ctx.registry)
+
+
+def _grounding_before(runtime: "_AdapterRuntime", ctx: RunContext) -> None:
+    ctx.before = repository_state(ctx.repository)
+
+
+def _grounding_after(runtime: "_AdapterRuntime", ctx: RunContext) -> None:
+    runtime._check_grounding(ctx.repository, ctx.task_id, ctx.run_dir, ctx.before)
+
+
+def _verify_after(runtime: "_AdapterRuntime", ctx: RunContext) -> None:
+    write_json(ctx.run_dir / "verification-plan.json", ctx.plan)
+    # Verify the tree the agent actually changed: a run that edited a disposable worktree has its changes
+    # only there until a human promotes them, so running the gates in the live checkout would test the
+    # code as it was BEFORE the agent started. The plan itself is built from the live checkout above, so
+    # an agent cannot rewrite its own gates by editing the verification profile in its worktree.
+    verify_root = verification_root(ctx.repository, ctx.task_id, ctx.run_dir)
+    # The gates run the repository's own scripts, which the agent may just have edited: they get the same
+    # sandbox as the agent (esc_exec.sandbox), never the operator's credentials.
+    gate_sandbox = run_sandbox(ctx.registry, ctx.task_id_repository, ctx.repository, verify_root, ctx.work_type)
+    execute_verification_plan(ctx.plan, verify_root, ctx.run_dir, relative_to=ctx.repository, sandbox=gate_sandbox)
+    if ctx.baseline is not None:
+        # Kept with the run as the record of what "behaviour unchanged" meant for this refactor.
+        write_json(ctx.run_dir / "baseline-verification-result.json", ctx.baseline)
+
+
+# The runtime stages, by name (esc_exec.procedures). `architecture_gate`'s run-time check is a core step every run
+# takes (see execute); `implement` only grants edit rights, which effective_policy already decides.
+STAGE_RUNNERS: dict[str, StageRunner] = {
+    "architecture_gate": StageRunner(),
+    "implement": StageRunner(),
+    "baseline_capture": StageRunner(before=_baseline_before),
+    "grounding_check": StageRunner(before=_grounding_before, after=_grounding_after),
+    "verify": StageRunner(after=_verify_after),
+}
 
 
 class OpenCodeRuntime(_AdapterRuntime):
